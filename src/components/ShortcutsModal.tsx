@@ -23,11 +23,13 @@ const SHORTCUT_GROUPS: Array<{
   {
     title: "Timeline Editing",
     items: [
-      { keys: ["S"], action: "Split clip at playhead" },
+      { keys: ["V"], action: "Select tool" },
+      { keys: ["C"], action: "Razor Cut tool (click to split Video + Audio)" },
+      { keys: ["S", "Ctrl+K"], action: "Split Video + Audio at playhead" },
       { keys: ["Q"], action: "Ripple trim start to playhead" },
       { keys: ["W"], action: "Ripple trim end to playhead" },
       { keys: ["M"], action: "Add marker at playhead" },
-      { keys: ["-", "+"], action: "Zoom out / in timeline tracks" },
+      { keys: ["-", "+"], action: "Deep zoom out / in timeline tracks" },
       { keys: ["Ctrl", "D"], action: "Duplicate selected item" },
       { keys: ["Delete"], action: "Delete selected item" },
     ],

@@ -155,6 +155,8 @@ export default function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [rightPanelMode, setRightPanelMode] = useState<"inspector" | "effect-controls">("inspector");
+  const [timelineTool, setTimelineTool] = useState<"select" | "razor">("select");
+  const [linkedSelection, setLinkedSelection] = useState(true);
   const pwaInstall = usePWAInstall();
   const [renderVersion, setRenderVersion] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -930,9 +932,12 @@ export default function App() {
     [commitProjectContinuous]
   );
 
-  // - and + strictly zoom the bottom timeline layer tracks horizontally (never the preview screen)
-  const handleZoomTimeline = useCallback((deltaPx: number) => {
-    setZoom((z) => Math.max(20, Math.min(220, Math.round(z + deltaPx))));
+  // - and + strictly zoom the bottom timeline layer tracks horizontally (12–600 px/s for deep waveform & cut view)
+  const handleZoomTimeline = useCallback((direction: number) => {
+    setZoom((z) => {
+      const factor = direction > 0 ? 1.28 : 1 / 1.28;
+      return Math.max(12, Math.min(600, Math.round(z * factor)));
+    });
   }, []);
 
   const handleRegisterGeneratedAsset = useCallback(
@@ -991,36 +996,124 @@ export default function App() {
     }));
   };
 
-  const handleSplitAtPlayhead = useCallback(() => {
-    const timings = computeClipTimings(project.clips);
-    const active = timings.find((t) => currentTime > t.startTime + 0.4 && currentTime < t.endTime - 0.4);
-    if (!active) {
-      showToast("Move playhead inside a clip to split");
-      return;
-    }
-    const splitOffset = currentTime - active.startTime;
-    const firstPart: TimelineClip = {
-      ...active.clip,
-      duration: Number(splitOffset.toFixed(2)),
-      transitionOut: { type: "none", duration: 0.5 },
-    };
-    const secondPart: TimelineClip = {
-      ...active.clip,
-      id: uid("clip"),
-      duration: Number((active.clip.duration - splitOffset).toFixed(2)),
-      trimStart: active.clip.type === "video" ? active.clip.trimStart + splitOffset * active.clip.speed : 0,
-    };
+  const sliceWaveform = (wf: number[], ratio: number): [number[], number[]] => {
+    if (!wf || wf.length < 4) return [wf || [], wf || []];
+    const idx = Math.max(2, Math.min(wf.length - 2, Math.round(wf.length * ratio)));
+    return [wf.slice(0, idx), wf.slice(idx)];
+  };
 
-    commitProject((prev) => {
-      const idx = prev.clips.findIndex((c) => c.id === active.clip.id);
-      if (idx < 0) return prev;
-      const copy = [...prev.clips];
-      copy.splice(idx, 1, firstPart, secondPart);
-      return { ...prev, clips: copy };
-    });
-    setSelected({ kind: "clip", id: secondPart.id });
-    showToast("Clip split into 2 segments");
-  }, [project.clips, currentTime, commitProject, showToast]);
+  // Premiere Pro-style simultaneous Video + Audio Split at any timestamp (used by S, Ctrl+K, and Razor Tool click)
+  const handleSplitAtTime = useCallback(
+    (cutTime: number) => {
+      const timings = computeClipTimings(project.clips);
+      const activeClip = timings.find((t) => cutTime > t.startTime + 0.15 && cutTime < t.endTime - 0.15);
+      const overlappingAudios = project.audioTracks.filter(
+        (a) => cutTime > a.startTime + 0.15 && cutTime < a.startTime + a.duration - 0.15
+      );
+
+      if (!activeClip && overlappingAudios.length === 0) {
+        showToast("Click or move playhead inside a video/audio clip to split");
+        return;
+      }
+
+      let nextSelected: SelectedItem = selected;
+      let splitClipCount = 0;
+      let splitAudioCount = 0;
+
+      commitProject((prev) => {
+        let nextClips = prev.clips;
+        let firstClipId: string | null = null;
+        let secondClipId: string | null = null;
+        let splitClipRefId: string | null = null;
+
+        if (activeClip) {
+          splitClipRefId = activeClip.clip.id;
+          const splitOffset = cutTime - activeClip.startTime;
+          const firstPart: TimelineClip = {
+            ...activeClip.clip,
+            duration: Number(splitOffset.toFixed(2)),
+            transitionOut: { type: "none", duration: 0.5 },
+          };
+          const secondPart: TimelineClip = {
+            ...activeClip.clip,
+            id: uid("clip"),
+            duration: Number((activeClip.clip.duration - splitOffset).toFixed(2)),
+            trimStart:
+              activeClip.clip.type === "video"
+                ? activeClip.clip.trimStart + splitOffset * (activeClip.clip.speed || 1)
+                : 0,
+          };
+          firstClipId = firstPart.id;
+          secondClipId = secondPart.id;
+          const idx = prev.clips.findIndex((c) => c.id === activeClip.clip.id);
+          if (idx >= 0) {
+            nextClips = [...prev.clips];
+            nextClips.splice(idx, 1, firstPart, secondPart);
+            splitClipCount = 1;
+            nextSelected = { kind: "clip", id: secondPart.id };
+          }
+        }
+
+        const nextAudios: AudioTrackItem[] = [];
+        for (const audio of prev.audioTracks) {
+          const isInside = cutTime > audio.startTime + 0.15 && cutTime < audio.startTime + audio.duration - 0.15;
+          const shouldSplitAudio = isInside && (
+            !activeClip ||
+            audio.linkedClipId === splitClipRefId ||
+            (cutTime >= activeClip.startTime && cutTime <= activeClip.endTime)
+          );
+          if (shouldSplitAudio) {
+            const offset = cutTime - audio.startTime;
+            const ratio = audio.duration > 0 ? offset / audio.duration : 0.5;
+            const [wf1, wf2] = sliceWaveform(audio.waveform, ratio);
+            const speed = audio.speed || 1;
+            const firstAudio: AudioTrackItem = {
+              ...audio,
+              duration: Number(offset.toFixed(2)),
+              fadeOut: 0,
+              linkedClipId: audio.linkedClipId === splitClipRefId ? (firstClipId || undefined) : audio.linkedClipId,
+              waveform: wf1,
+            };
+            const secondAudio: AudioTrackItem = {
+              ...audio,
+              id: uid("track"),
+              startTime: Number(cutTime.toFixed(2)),
+              duration: Number((audio.duration - offset).toFixed(2)),
+              trimStart: Number(((audio.trimStart || 0) + offset * speed).toFixed(2)),
+              fadeIn: 0,
+              linkedClipId: audio.linkedClipId === splitClipRefId ? (secondClipId || undefined) : audio.linkedClipId,
+              waveform: wf2,
+            };
+            nextAudios.push(firstAudio, secondAudio);
+            splitAudioCount += 1;
+            if (!activeClip) {
+              nextSelected = { kind: "audio", id: secondAudio.id };
+            }
+          } else {
+            nextAudios.push(audio);
+          }
+        }
+
+        return { ...prev, clips: nextClips, audioTracks: nextAudios };
+      });
+
+      if (nextSelected) setSelected(nextSelected);
+      handleSeek(cutTime);
+
+      if (splitClipCount > 0 && splitAudioCount > 0) {
+        showToast("Split video & audio together");
+      } else if (splitClipCount > 0) {
+        showToast("Video clip split");
+      } else if (splitAudioCount > 0) {
+        showToast("Audio track split");
+      }
+    },
+    [project.clips, project.audioTracks, selected, commitProject, handleSeek, showToast]
+  );
+
+  const handleSplitAtPlayhead = useCallback(() => {
+    handleSplitAtTime(currentTime);
+  }, [handleSplitAtTime, currentTime]);
 
   // Premiere Pro Q: Ripple Trim Start of clip to playhead
   const handleTrimStartToPlayhead = useCallback(() => {
@@ -1062,18 +1155,32 @@ export default function App() {
   const handleDeleteSelected = useCallback(() => {
     if (!selected) return;
     if (selected.kind === "clip") {
-      commitProject((prev) => ({ ...prev, clips: prev.clips.filter((c) => c.id !== selected.id) }));
+      commitProject((prev) => ({
+        ...prev,
+        clips: prev.clips.filter((c) => c.id !== selected.id),
+        audioTracks: linkedSelection
+          ? prev.audioTracks.filter((a) => a.linkedClipId !== selected.id)
+          : prev.audioTracks,
+      }));
     } else if (selected.kind === "layer") {
       commitProject((prev) => ({ ...prev, layers: prev.layers.filter((l) => l.id !== selected.id) }));
     } else if (selected.kind === "text") {
       commitProject((prev) => ({ ...prev, texts: prev.texts.filter((t) => t.id !== selected.id) }));
     } else if (selected.kind === "audio") {
-      commitProject((prev) => ({ ...prev, audioTracks: prev.audioTracks.filter((a) => a.id !== selected.id) }));
+      commitProject((prev) => {
+        const target = prev.audioTracks.find((a) => a.id === selected.id);
+        const dropClipId = linkedSelection && target?.linkedClipId ? target.linkedClipId : null;
+        return {
+          ...prev,
+          audioTracks: prev.audioTracks.filter((a) => a.id !== selected.id),
+          clips: dropClipId ? prev.clips.filter((c) => c.id !== dropClipId) : prev.clips,
+        };
+      });
     } else if (selected.kind === "transition") {
       handleUpdateClip(selected.clipId, { transitionOut: { type: "none", duration: 0.5 } });
     }
     setSelected(null);
-  }, [selected, commitProject]);
+  }, [selected, linkedSelection, commitProject, handleUpdateClip]);
 
   const handleDuplicateClip = useCallback((id: string) => {
     const clip = project.clips.find((c) => c.id === id);
@@ -1258,9 +1365,23 @@ export default function App() {
       if (isTyping) return;
 
       const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && key === "k" && !isTextInput) {
+        e.preventDefault();
+        handleSplitAtPlayhead();
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         handleTogglePlay();
+      } else if (key === "c" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setTimelineTool("razor");
+        showToast("Razor Cut tool active — click video or audio to split both (V to exit)");
+      } else if ((key === "v" && !e.ctrlKey && !e.metaKey) || e.key === "Escape") {
+        if (timelineTool === "razor") {
+          e.preventDefault();
+          setTimelineTool("select");
+        }
       } else if (key === "s") {
         e.preventDefault();
         handleSplitAtPlayhead();
@@ -1290,12 +1411,12 @@ export default function App() {
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         handleSeek(currentTime + (e.shiftKey ? 0.5 : 0.04));
-      } else if (e.key === "-" || e.key === "_") {
+      } else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
         e.preventDefault();
-        handleZoomTimeline(-12);
-      } else if (e.key === "+" || e.key === "=") {
+        handleZoomTimeline(-1);
+      } else if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") {
         e.preventDefault();
-        handleZoomTimeline(12);
+        handleZoomTimeline(1);
       } else if (e.key === "?") {
         e.preventDefault();
         setShortcutsOpen((v) => !v);
@@ -1309,6 +1430,7 @@ export default function App() {
   }, [
     currentTime,
     isPlaying,
+    timelineTool,
     handleUndo,
     handleRedo,
     handleTogglePlay,
@@ -1320,6 +1442,7 @@ export default function App() {
     handleDuplicateSelected,
     handleDeleteSelected,
     handleSeek,
+    showToast,
   ]);
 
   return (
@@ -1464,10 +1587,21 @@ export default function App() {
         totalDuration={totalDuration}
         zoom={zoom}
         selected={selected}
+        timelineTool={timelineTool}
+        linkedSelection={linkedSelection}
+        onToolChange={setTimelineTool}
+        onToggleLinkedSelection={() => {
+          setLinkedSelection((v) => {
+            const next = !v;
+            showToast(next ? "Linked Selection ON (video + audio together)" : "Linked Selection OFF (edit independently)");
+            return next;
+          });
+        }}
         onZoomChange={setZoom}
         onSeek={handleSeek}
         onSelect={setSelected}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onSplitAtTime={handleSplitAtTime}
         onTrimStartToPlayhead={handleTrimStartToPlayhead}
         onTrimEndToPlayhead={handleTrimEndToPlayhead}
         onAddMarker={handleAddMarker}

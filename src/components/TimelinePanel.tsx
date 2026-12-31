@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
   ChevronLeft,
@@ -7,12 +7,15 @@ import {
   EyeOff,
   Flag,
   Layers,
+  Link2,
   Lock,
+  MousePointer2,
   Music,
   Scissors,
   Sparkles,
   Trash2,
   Type,
+  Unlink2,
   Unlock,
   Video,
   Volume2,
@@ -44,10 +47,15 @@ interface TimelinePanelProps {
   totalDuration: number;
   zoom: number;
   selected: SelectedItem;
+  timelineTool: "select" | "razor";
+  linkedSelection: boolean;
+  onToolChange: (tool: "select" | "razor") => void;
+  onToggleLinkedSelection: () => void;
   onZoomChange: (zoom: number) => void;
   onSeek: (time: number) => void;
   onSelect: (item: SelectedItem) => void;
   onSplitAtPlayhead: () => void;
+  onSplitAtTime: (time: number) => void;
   onTrimStartToPlayhead: () => void;
   onTrimEndToPlayhead: () => void;
   onAddMarker: () => void;
@@ -77,10 +85,15 @@ export function TimelinePanel({
   totalDuration,
   zoom,
   selected,
+  timelineTool,
+  linkedSelection,
+  onToolChange,
+  onToggleLinkedSelection,
   onZoomChange,
   onSeek,
   onSelect,
   onSplitAtPlayhead,
+  onSplitAtTime,
   onTrimStartToPlayhead,
   onTrimEndToPlayhead,
   onAddMarker,
@@ -103,6 +116,7 @@ export function TimelinePanel({
   const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
   const [dragHoverTransId, setDragHoverTransId] = useState<string | null>(null);
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
+  const [razorHoverTime, setRazorHoverTime] = useState<number | null>(null);
   const [trackHeights, setTrackHeights] = useState({
     text: 38,
     layer: 42,
@@ -133,12 +147,42 @@ export function TimelinePanel({
   const clipTimings = useMemo(() => computeClipTimings(clips), [clips]);
   const timelineWidth = Math.max(760, Math.ceil((totalDuration + 4) * zoom));
 
+  // Keep playhead centered inside scroll viewport whenever user zooms with - / + or slider
+  const prevZoomRef = useRef(zoom);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || prevZoomRef.current === zoom) return;
+    prevZoomRef.current = zoom;
+    const playheadX = currentTime * zoom;
+    const halfView = el.clientWidth / 2;
+    el.scrollLeft = Math.max(0, playheadX - halfView);
+  }, [zoom, currentTime]);
+
+  const rulerStep = useMemo(() => {
+    if (zoom >= 360) return 0.25;
+    if (zoom >= 180) return 0.5;
+    if (zoom >= 90) return 1;
+    if (zoom >= 45) return 2;
+    return 5;
+  }, [zoom]);
+
   const rulerTicks = useMemo(() => {
-    const step = zoom >= 90 ? 1 : zoom >= 50 ? 2 : 5;
     const ticks: number[] = [];
-    for (let t = 0; t <= Math.ceil(totalDuration + 4); t += step) ticks.push(t);
+    const maxT = Math.ceil(totalDuration + 4);
+    for (let t = 0; t <= maxT + 0.001; t += rulerStep) {
+      ticks.push(Number(t.toFixed(2)));
+    }
     return ticks;
-  }, [totalDuration, zoom]);
+  }, [totalDuration, rulerStep]);
+
+  const formatRulerTick = (t: number) => {
+    if (rulerStep < 1) {
+      const mins = Math.floor(t / 60);
+      const secs = t % 60;
+      return `${String(mins).padStart(2, "0")}:${secs.toFixed(rulerStep === 0.25 ? 2 : 1).padStart(rulerStep === 0.25 ? 5 : 4, "0")}`;
+    }
+    return formatShortTime(t);
+  };
 
   const scrubFromClientX = (clientX: number) => {
     const el = rulerRef.current;
@@ -227,6 +271,15 @@ export function TimelinePanel({
 
   const startAudioDrag = (e: React.PointerEvent, item: AudioTrackItem, mode: "move" | "resize-right") => {
     e.stopPropagation();
+    if (timelineTool === "razor") {
+      const el = rulerRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const t = Math.max(0, Math.min(totalDuration, (e.clientX - rect.left) / zoom));
+        onSplitAtTime(t);
+      }
+      return;
+    }
     onSelect({ kind: "audio", id: item.id });
     if (trackControls.audioLocked) return;
     const startX = e.clientX;
@@ -268,13 +321,60 @@ export function TimelinePanel({
       {/* Desktop Editing Toolbar */}
       <div className="h-9 shrink-0 px-3 border-b border-[#212531] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-0.5 shrink-0">
+          {/* Select Tool (V) */}
           <button
-            onClick={onSplitAtPlayhead}
-            title="Split clip at playhead (S)"
-            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+            onClick={() => onToolChange("select")}
+            title="Select Tool (V)"
+            className={`p-1.5 rounded transition-colors cursor-pointer ${
+              timelineTool === "select"
+                ? "bg-[#38bdf8]/20 text-[#38bdf8] ring-1 ring-[#38bdf8]/50"
+                : "text-[#9096a8] hover:text-white hover:bg-[#1e222e]"
+            }`}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Razor Cut Tool (C) — clicks directly on video OR audio to split both together */}
+          <button
+            onClick={() => onToolChange(timelineTool === "razor" ? "select" : "razor")}
+            title="Razor Cut Tool (C) — click video or audio to split both together"
+            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              timelineTool === "razor"
+                ? "bg-[#e85d35] text-white shadow-sm"
+                : "text-[#b8bfd2] hover:text-white hover:bg-[#1e222e]"
+            }`}
           >
             <Scissors className="w-3.5 h-3.5" />
+            <span>Cut</span>
+            <span className={`text-[9px] font-mono ${timelineTool === "razor" ? "text-white/80" : "text-[#6d748a]"}`}>C</span>
+          </button>
+
+          {/* Linked Selection Toggle (Video + Audio together vs independent) */}
+          <button
+            onClick={onToggleLinkedSelection}
+            title={
+              linkedSelection
+                ? "Linked Selection ON — deleting a clip also deletes its linked audio (click to unlink)"
+                : "Linked Selection OFF — edit video and audio separately (click to link)"
+            }
+            className={`p-1.5 rounded transition-colors cursor-pointer ${
+              linkedSelection
+                ? "bg-[#2d9b8f]/25 text-[#4ad3c4] ring-1 ring-[#2d9b8f]/50"
+                : "text-[#6d748a] hover:text-white hover:bg-[#1e222e]"
+            }`}
+          >
+            {linkedSelection ? <Link2 className="w-3.5 h-3.5" /> : <Unlink2 className="w-3.5 h-3.5" />}
+          </button>
+
+          <span className="h-3.5 w-px bg-[#252936] mx-1" aria-hidden="true" />
+
+          <button
+            onClick={onSplitAtPlayhead}
+            title="Split video & audio at playhead (S or Ctrl+K)"
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
             <span>Split</span>
+            <span className="text-[10px] text-[#6d748a] font-mono">S</span>
           </button>
 
           <button
@@ -355,7 +455,7 @@ export function TimelinePanel({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
-            onClick={() => onZoomChange(Math.max(20, zoom - 12))}
+            onClick={() => onZoomChange(Math.max(12, Math.round(zoom / 1.28)))}
             className="p-1 text-[#9096a8] hover:text-white cursor-pointer"
             title="Zoom out timeline (-)"
           >
@@ -363,20 +463,20 @@ export function TimelinePanel({
           </button>
           <input
             type="range"
-            min={20}
-            max={220}
+            min={12}
+            max={600}
             value={zoom}
             onChange={(e) => onZoomChange(parseInt(e.target.value, 10))}
-            className="studio-slider w-20 sm:w-24"
+            className="studio-slider w-20 sm:w-28"
           />
           <button
-            onClick={() => onZoomChange(Math.min(220, zoom + 12))}
+            onClick={() => onZoomChange(Math.min(600, Math.round(zoom * 1.28)))}
             className="p-1 text-[#9096a8] hover:text-white cursor-pointer"
             title="Zoom in timeline (+)"
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
-          <span className="font-mono text-[10px] text-[#8a91a6] min-w-[34px] text-right">
+          <span className="font-mono text-[10px] text-[#8a91a6] min-w-[38px] text-right">
             {Math.round((zoom / 64) * 100)}%
           </span>
         </div>
@@ -538,11 +638,23 @@ export function TimelinePanel({
           onWheel={(e) => {
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault();
-              const delta = e.deltaY < 0 ? 12 : -12;
-              onZoomChange(Math.max(20, Math.min(220, zoom + delta)));
+              const factor = e.deltaY < 0 ? 1.2 : 1 / 1.2;
+              onZoomChange(Math.max(12, Math.min(600, Math.round(zoom * factor))));
             }
           }}
-          className="flex-1 overflow-x-auto overflow-y-hidden relative bg-[#0c0e13]"
+          onPointerMove={(e) => {
+            if (timelineTool === "razor" && rulerRef.current) {
+              const rect = rulerRef.current.getBoundingClientRect();
+              const t = Math.max(0, Math.min(totalDuration, (e.clientX - rect.left) / zoom));
+              setRazorHoverTime(t);
+            } else if (razorHoverTime !== null) {
+              setRazorHoverTime(null);
+            }
+          }}
+          onPointerLeave={() => setRazorHoverTime(null)}
+          className={`flex-1 overflow-x-auto overflow-y-hidden relative bg-[#0c0e13] ${
+            timelineTool === "razor" ? "cursor-crosshair" : ""
+          }`}
         >
           <div style={{ width: timelineWidth }} className="relative h-full">
             {/* Time Ruler + Markers */}
@@ -552,18 +664,21 @@ export function TimelinePanel({
               onPointerMove={handleRulerPointerMove}
               className="h-6 border-b border-[#212531] relative cursor-ew-resize bg-[#111319]"
             >
-              {rulerTicks.map((t) => (
-                <div
-                  key={t}
-                  style={{ left: t * zoom }}
-                  className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
-                >
-                  <span className="text-[10px] font-mono text-[#767d93] pl-1 leading-none pt-1">
-                    {formatShortTime(t)}
-                  </span>
-                  <div className="w-px h-1.5 bg-[#2f3547]" />
-                </div>
-              ))}
+              {rulerTicks.map((t, idx) => {
+                const isMajor = rulerStep >= 1 || idx % 2 === 0;
+                return (
+                  <div
+                    key={t}
+                    style={{ left: t * zoom }}
+                    className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
+                  >
+                    <span className={`text-[10px] font-mono pl-1 leading-none pt-1 ${isMajor ? "text-[#8a91a6]" : "text-[#4e5568]"}`}>
+                      {isMajor ? formatRulerTick(t) : ""}
+                    </span>
+                    <div className={`w-px ${isMajor ? "h-2 bg-[#3d455c]" : "h-1 bg-[#262b38]"}`} />
+                  </div>
+                );
+              })}
 
               {/* Timeline Markers */}
               {markers.map((marker) => (
@@ -706,7 +821,13 @@ export function TimelinePanel({
                 const { clip, startTime, index } = timing;
                 const left = startTime * zoom;
                 const width = Math.max(40, clip.duration * zoom);
-                const isSelected = selected?.kind === "clip" && selected.id === clip.id;
+                const selectedAudioTrack =
+                  linkedSelection && selected?.kind === "audio"
+                    ? audioTracks.find((a) => a.id === selected.id)
+                    : null;
+                const isSelected =
+                  (selected?.kind === "clip" && selected.id === clip.id) ||
+                  Boolean(selectedAudioTrack?.linkedClipId === clip.id);
                 const isDropTarget = dragHoverClipId === clip.id;
                 const hasNext = index < clipTimings.length - 1;
                 const isTransSelected = selected?.kind === "transition" && selected.clipId === clip.id;
@@ -717,8 +838,17 @@ export function TimelinePanel({
                 return (
                   <React.Fragment key={clip.id}>
                     <div
-                      onClick={() => onSelect({ kind: "clip", id: clip.id })}
-                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(Click to select · Double-click monitor to scale & move)`}
+                      onClick={(e) => {
+                        if (timelineTool === "razor" && rulerRef.current) {
+                          e.stopPropagation();
+                          const rect = rulerRef.current.getBoundingClientRect();
+                          const t = Math.max(0, Math.min(totalDuration, (e.clientX - rect.left) / zoom));
+                          onSplitAtTime(t);
+                          return;
+                        }
+                        onSelect({ kind: "clip", id: clip.id });
+                      }}
+                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Click to select · C for Razor Cut"})`}
                       onDragOver={(e) => {
                         if (e.dataTransfer.types.includes("application/x-drishya")) {
                           e.preventDefault();
@@ -735,7 +865,9 @@ export function TimelinePanel({
                         if (payload) onDropPayloadOnClip(clip.id, payload);
                       }}
                       style={{ left, width }}
-                      className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden cursor-pointer transition-all group ${
+                      className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden transition-all group ${
+                        timelineTool === "razor" ? "cursor-crosshair" : "cursor-pointer"
+                      } ${
                         isDropTarget
                           ? "ring-2 ring-[#2d9b8f] z-20 brightness-125"
                           : isSelected
@@ -838,7 +970,9 @@ export function TimelinePanel({
               {audioTracks.map((track) => {
                 const left = track.startTime * zoom;
                 const width = Math.max(36, track.duration * zoom);
-                const isSelected = selected?.kind === "audio" && selected.id === track.id;
+                const isSelected =
+                  (selected?.kind === "audio" && selected.id === track.id) ||
+                  Boolean(linkedSelection && selected?.kind === "clip" && track.linkedClipId === selected.id);
                 const volScale = Math.max(0.08, Math.min(1.15, (track.volume ?? 100) / 100));
                 const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
                 const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
@@ -846,9 +980,11 @@ export function TimelinePanel({
                   <div
                     key={track.id}
                     onPointerDown={(e) => startAudioDrag(e, track, "move")}
-                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(Click to select independently · Delete removes only audio)`}
+                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : linkedSelection ? "Linked with video · Toggle Link icon to edit separately" : "Independent audio clip"})`}
                     style={{ left, width }}
-                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#2d9b8f]/20 border px-2 flex items-center cursor-grab active:cursor-grabbing overflow-hidden ${
+                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#2d9b8f]/20 border px-2 flex items-center overflow-hidden ${
+                      timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+                    } ${
                       isSelected ? "border-white ring-2 ring-white z-10" : "border-[#2d9b8f]/55 hover:border-[#2d9b8f]"
                     } ${track.muted ? "opacity-40" : ""}`}
                   >
@@ -894,6 +1030,18 @@ export function TimelinePanel({
                 );
               })}
             </div>
+
+            {/* Razor Cut Laser Preview Line */}
+            {timelineTool === "razor" && razorHoverTime !== null && (
+              <div
+                style={{ left: razorHoverTime * zoom }}
+                className="absolute top-0 bottom-0 w-px bg-[#e85d35] pointer-events-none z-25 border-l border-dashed border-[#ffab91]"
+              >
+                <div className="px-1 py-0.5 -ml-5 mt-0.5 rounded bg-[#e85d35] text-[9px] font-mono text-white whitespace-nowrap shadow">
+                  {formatRulerTick(razorHoverTime)}
+                </div>
+              </div>
+            )}
 
             {/* Playhead */}
             <div
