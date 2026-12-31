@@ -103,6 +103,32 @@ export function TimelinePanel({
   const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
   const [dragHoverTransId, setDragHoverTransId] = useState<string | null>(null);
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
+  const [trackHeights, setTrackHeights] = useState({
+    text: 38,
+    layer: 42,
+    video: 60,
+    audio: 44,
+  });
+
+  const startTrackResize = (
+    e: React.PointerEvent,
+    key: "text" | "layer" | "video" | "audio"
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startY = e.clientY;
+    const startH = trackHeights[key];
+    const onMove = (ev: PointerEvent) => {
+      const nextH = Math.max(32, Math.min(140, Math.round(startH + (ev.clientY - startY))));
+      setTrackHeights((prev) => ({ ...prev, [key]: nextH }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   const clipTimings = useMemo(() => computeClipTimings(clips), [clips]);
   const timelineWidth = Math.max(760, Math.ceil((totalDuration + 4) * zoom));
@@ -357,15 +383,18 @@ export function TimelinePanel({
       </div>
 
       {/* Tracks Layout */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Track Header Column with Eye/Lock/Mute Controls */}
+      <div className="flex-1 min-h-0 flex overflow-y-auto overflow-x-hidden">
+        {/* Track Header Column with Eye/Lock/Mute Controls + Expandable Row Dividers */}
         <div className="w-[106px] shrink-0 bg-[#0e1015] border-r border-[#212531] flex flex-col">
-          <div className="h-6 border-b border-[#212531] px-2 flex items-center text-[10px] font-mono text-[#6d748a]">
+          <div className="h-6 border-b border-[#212531] px-2 flex items-center text-[10px] font-mono text-[#6d748a] shrink-0">
             Tracks
           </div>
 
           {/* Text Track Header (ABOVE Layer & Video) */}
-          <div className="h-[38px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+          <div
+            style={{ height: trackHeights.text }}
+            className="relative px-2 flex items-center justify-between gap-1 border-b border-[#1c202a] shrink-0"
+          >
             <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#fae1b2]">
               <Type className="w-3.5 h-3.5 text-[#d4a24c] shrink-0" />
               <span className="truncate">Text</span>
@@ -386,10 +415,18 @@ export function TimelinePanel({
                 {trackControls.textLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
               </button>
             </div>
+            <div
+              onPointerDown={(e) => startTrackResize(e, "text")}
+              title="Drag to resize Text track height"
+              className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#d4a24c]/50 transition-colors"
+            />
           </div>
 
           {/* Overlay / PiP Layers Track Header */}
-          <div className="h-[42px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+          <div
+            style={{ height: trackHeights.layer }}
+            className="relative px-2 flex items-center justify-between gap-1 border-b border-[#1c202a] shrink-0"
+          >
             <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#bae6fd]">
               <Layers className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
               <span className="truncate">Layer</span>
@@ -410,10 +447,18 @@ export function TimelinePanel({
                 {trackControls.layersLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
               </button>
             </div>
+            <div
+              onPointerDown={(e) => startTrackResize(e, "layer")}
+              title="Drag to resize Layer track height"
+              className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#38bdf8]/50 transition-colors"
+            />
           </div>
 
           {/* Video Track Header */}
-          <div className="h-[60px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+          <div
+            style={{ height: trackHeights.video }}
+            className="relative px-2 flex items-center justify-between gap-1 border-b border-[#1c202a] shrink-0"
+          >
             <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#c0c5d4]">
               <Video className="w-3.5 h-3.5 text-[#e85d35] shrink-0" />
               <span className="truncate">Video</span>
@@ -434,10 +479,18 @@ export function TimelinePanel({
                 {trackControls.videoLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
               </button>
             </div>
+            <div
+              onPointerDown={(e) => startTrackResize(e, "video")}
+              title="Drag to resize Video track height"
+              className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#e85d35]/60 transition-colors"
+            />
           </div>
 
           {/* Audio Track Header */}
-          <div className="h-[44px] px-2 flex items-center justify-between gap-1">
+          <div
+            style={{ height: trackHeights.audio }}
+            className="relative px-2 flex items-center justify-between gap-1 shrink-0"
+          >
             <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#c0c5d4]">
               <Music className="w-3.5 h-3.5 text-[#2d9b8f] shrink-0" />
               <span className="truncate">Audio</span>
@@ -458,6 +511,11 @@ export function TimelinePanel({
                 {trackControls.audioLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
               </button>
             </div>
+            <div
+              onPointerDown={(e) => startTrackResize(e, "audio")}
+              title="Drag to resize Audio track height"
+              className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#4ad3c4]/60 transition-colors"
+            />
           </div>
         </div>
 
@@ -533,7 +591,8 @@ export function TimelinePanel({
 
             {/* Text Track (ABOVE Layer & Video tracks to match canvas Z-order) */}
             <div
-              className={`h-[38px] border-b border-[#1c202a] relative ${
+              style={{ height: trackHeights.text }}
+              className={`border-b border-[#1c202a] relative ${
                 trackControls.textHidden ? "opacity-45" : ""
               }`}
             >
@@ -545,6 +604,7 @@ export function TimelinePanel({
                   <div
                     key={item.id}
                     onPointerDown={(e) => startTextDrag(e, item, "move")}
+                    title={`${item.text}\nStart: ${formatShortTime(item.startTime)}\nEnd: ${formatShortTime(item.startTime + item.duration)}\nDuration: ${item.duration.toFixed(1)}s`}
                     style={{ left, width }}
                     className={`absolute top-1 bottom-1 rounded bg-[#d4a24c]/22 border px-2 flex items-center cursor-grab active:cursor-grabbing overflow-hidden ${
                       isSelected ? "border-[#f3c46b] ring-1 ring-[#f3c46b] z-10" : "border-[#d4a24c]/55 hover:border-[#d4a24c]"
@@ -582,7 +642,8 @@ export function TimelinePanel({
                 const dropTime = Math.max(0, (e.clientX - rect.left) / zoom);
                 onDropPayloadOnLayerTrack(payload, Number(dropTime.toFixed(2)));
               }}
-              className={`h-[42px] border-b border-[#1c202a] relative transition-colors ${
+              style={{ height: trackHeights.layer }}
+              className={`border-b border-[#1c202a] relative transition-colors ${
                 dragHoverLayerTrack ? "bg-[#38bdf8]/12" : ""
               } ${trackControls.layersHidden ? "opacity-45" : ""}`}
             >
@@ -600,6 +661,7 @@ export function TimelinePanel({
                   <div
                     key={layer.id}
                     onPointerDown={(e) => startLayerDrag(e, layer, "move")}
+                    title={`${layer.name}\nStart: ${formatShortTime(layer.startTime)}\nEnd: ${formatShortTime(layer.startTime + layer.duration)}\nDuration: ${layer.duration.toFixed(1)}s`}
                     style={{ left, width }}
                     className={`absolute top-1 bottom-1 rounded overflow-hidden flex items-center cursor-grab active:cursor-grabbing border ${
                       isSelected
@@ -635,7 +697,8 @@ export function TimelinePanel({
 
             {/* Video / Image Clips Track */}
             <div
-              className={`h-[60px] border-b border-[#1c202a] relative ${
+              style={{ height: trackHeights.video }}
+              className={`border-b border-[#1c202a] relative ${
                 trackControls.videoHidden ? "opacity-45" : ""
               }`}
             >
@@ -655,6 +718,7 @@ export function TimelinePanel({
                   <React.Fragment key={clip.id}>
                     <div
                       onClick={() => onSelect({ kind: "clip", id: clip.id })}
+                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(Click to select · Double-click monitor to scale & move)`}
                       onDragOver={(e) => {
                         if (e.dataTransfer.types.includes("application/x-drishya")) {
                           e.preventDefault();
@@ -675,7 +739,7 @@ export function TimelinePanel({
                         isDropTarget
                           ? "ring-2 ring-[#2d9b8f] z-20 brightness-125"
                           : isSelected
-                          ? "ring-2 ring-[#e85d35] z-10"
+                          ? "ring-2 ring-white z-10 shadow-md"
                           : "ring-1 ring-[#303647] hover:ring-[#565f7a]"
                       }`}
                     >
@@ -768,7 +832,8 @@ export function TimelinePanel({
 
             {/* Audio Track (with live volume-scaled waveforms & fade-in/out ramps) */}
             <div
-              className={`h-[44px] relative ${trackControls.audioMuted ? "opacity-45" : ""}`}
+              style={{ height: trackHeights.audio }}
+              className={`relative ${trackControls.audioMuted ? "opacity-45" : ""}`}
             >
               {audioTracks.map((track) => {
                 const left = track.startTime * zoom;
@@ -781,9 +846,10 @@ export function TimelinePanel({
                   <div
                     key={track.id}
                     onPointerDown={(e) => startAudioDrag(e, track, "move")}
+                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(Click to select independently · Delete removes only audio)`}
                     style={{ left, width }}
                     className={`absolute top-1.5 bottom-1.5 rounded bg-[#2d9b8f]/20 border px-2 flex items-center cursor-grab active:cursor-grabbing overflow-hidden ${
-                      isSelected ? "border-[#4ad3c4] ring-1 ring-[#4ad3c4] z-10" : "border-[#2d9b8f]/55 hover:border-[#2d9b8f]"
+                      isSelected ? "border-white ring-2 ring-white z-10" : "border-[#2d9b8f]/55 hover:border-[#2d9b8f]"
                     } ${track.muted ? "opacity-40" : ""}`}
                   >
                     {/* Volume-scaled Waveform */}

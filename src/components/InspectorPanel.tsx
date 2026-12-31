@@ -60,7 +60,11 @@ interface InspectorPanelProps {
   texts: TextOverlay[];
   audioTracks: AudioTrackItem[];
   mediaLibrary: MediaAsset[];
+  canvasWidth: number;
+  canvasHeight: number;
   currentTime: number;
+  panelMode?: "inspector" | "effect-controls";
+  onPanelModeChange?: (mode: "inspector" | "effect-controls") => void;
   onSeek: (time: number) => void;
   onUpdateClip: (id: string, patch: Partial<TimelineClip>, discrete?: boolean) => void;
   onApplyColorToAllClips: (filter: TimelineClip["filter"], adjustments: ColorAdjustments) => void;
@@ -107,7 +111,11 @@ export function InspectorPanel({
   texts,
   audioTracks,
   mediaLibrary,
+  canvasWidth,
+  canvasHeight,
   currentTime,
+  panelMode: controlledPanelMode,
+  onPanelModeChange,
   onSeek,
   onUpdateClip,
   onApplyColorToAllClips,
@@ -128,7 +136,9 @@ export function InspectorPanel({
   onAutoCrossfadeAudio,
   onTranscribeAudioTrack,
 }: InspectorPanelProps) {
-  const [panelMode, setPanelMode] = useState<"inspector" | "effect-controls">("inspector");
+  const [internalPanelMode, setInternalPanelMode] = useState<"inspector" | "effect-controls">("inspector");
+  const panelMode = controlledPanelMode ?? internalPanelMode;
+  const setPanelMode = onPanelModeChange ?? setInternalPanelMode;
   const imageAssets = mediaLibrary.filter((m) => m.type === "image");
 
   const modeTabs = (
@@ -164,6 +174,8 @@ export function InspectorPanel({
           selected={selected}
           clips={clips}
           layers={layers}
+          canvasWidth={canvasWidth}
+          canvasHeight={canvasHeight}
           currentTime={currentTime}
           onSeek={onSeek}
           onUpdateClip={onUpdateClip}

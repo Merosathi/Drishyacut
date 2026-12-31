@@ -27,6 +27,40 @@ export function createMediaCache(): MediaCache {
   };
 }
 
+function isExternalCrossOrigin(url: string): boolean {
+  if (!url || url.startsWith("blob:") || url.startsWith("data:") || url.startsWith("/")) {
+    return false;
+  }
+  try {
+    const parsed = new URL(url, window.location.href);
+    return parsed.origin !== window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function getHiddenMediaPool(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  let pool = document.getElementById("drishyacut-media-pool");
+  if (!pool) {
+    pool = document.createElement("div");
+    pool.id = "drishyacut-media-pool";
+    pool.setAttribute("aria-hidden", "true");
+    pool.style.position = "fixed";
+    pool.style.left = "-9999px";
+    pool.style.top = "0";
+    pool.style.width = "1px";
+    pool.style.height = "1px";
+    pool.style.overflow = "hidden";
+    pool.style.opacity = "0";
+    pool.style.pointerEvents = "none";
+    document.body.appendChild(pool);
+  }
+  return pool;
+}
+
+const videoReadyCallbacks = new WeakMap<HTMLVideoElement, () => void>();
+
 export function getOrLoadImage(
   cache: MediaCache,
   url: string,
@@ -37,8 +71,10 @@ export function getOrLoadImage(
     return existing.complete && existing.naturalWidth > 0 ? existing : null;
   }
   const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.referrerPolicy = "no-referrer";
+  if (isExternalCrossOrigin(url)) {
+    img.crossOrigin = "anonymous";
+    img.referrerPolicy = "no-referrer";
+  }
   img.onload = () => onLoaded?.();
   img.src = url;
   cache.images.set(url, img);
@@ -51,14 +87,45 @@ export function getOrLoadVideo(
   onLoaded?: () => void
 ): HTMLVideoElement {
   const existing = cache.videos.get(url);
-  if (existing) return existing;
+  if (existing) {
+    if (onLoaded) videoReadyCallbacks.set(existing, onLoaded);
+    return existing;
+  }
   const video = document.createElement("video");
-  video.crossOrigin = "anonymous";
+  if (isExternalCrossOrigin(url)) {
+    video.crossOrigin = "anonymous";
+  }
   video.playsInline = true;
+  video.setAttribute("playsinline", "");
+  video.setAttribute("webkit-playsinline", "");
   video.preload = "auto";
   video.muted = true;
   video.src = url;
-  video.onloadeddata = () => onLoaded?.();
+
+  if (onLoaded) videoReadyCallbacks.set(video, onLoaded);
+  const notify = () => {
+    const cb = videoReadyCallbacks.get(video);
+    cb?.();
+  };
+
+  video.addEventListener("loadedmetadata", notify);
+  video.addEventListener("loadeddata", notify);
+  video.addEventListener("canplay", notify);
+  video.addEventListener("canplaythrough", notify);
+  video.addEventListener("seeked", notify);
+  video.addEventListener("playing", notify);
+  video.addEventListener("error", notify);
+
+  // Attach to an offscreen DOM container so Chrome/Safari/Edge actively decode video frames
+  const pool = getHiddenMediaPool();
+  if (pool) pool.appendChild(video);
+
+  try {
+    video.load();
+  } catch {
+    // ignore load race
+  }
+
   cache.videos.set(url, video);
   return video;
 }
@@ -710,21 +777,31 @@ export function renderClipToContext(
 
   const animOpacity = evaluateKeyframes(clip.keyframes?.opacity, clipTime, clip.opacity);
   ctx.globalAlpha = Math.max(0, Math.min(1, animOpacity / 100));
+  if (clip.blendMode && clip.blendMode !== "source-over") {
+    ctx.globalCompositeOperation = clip.blendMode;
+  }
 
   const progress = clip.duration > 0 ? Math.max(0, Math.min(1, clipTime / clip.duration)) : 0;
   let originalSource: HTMLImageElement | HTMLVideoElement | null = null;
 
+  let fallbackLabel = clip.name;
   if (clip.type === "video") {
     const vid = getOrLoadVideo(cache, clip.url, onMediaReady);
-    if (vid.readyState >= 2) {
+    if (vid.readyState >= 2 && vid.videoWidth > 0) {
       originalSource = vid;
+    } else if (vid.readyState >= 1 && vid.videoWidth > 0 && vid.seeking) {
+      originalSource = vid;
+    } else if (vid.error) {
+      fallbackLabel = "Video format unsupported — please use MP4 (H.264) or WebM";
+    } else {
+      fallbackLabel = `Loading video: ${clip.name}`;
     }
   } else {
     originalSource = getOrLoadImage(cache, clip.url, onMediaReady);
   }
 
   if (!originalSource) {
-    drawFallbackPlaceholder(ctx, w, h, clip.name);
+    drawFallbackPlaceholder(ctx, w, h, fallbackLabel);
     ctx.restore();
     return;
   }
@@ -1550,7 +1627,9 @@ export function renderLayerOverlay(
   let mediaSource: HTMLImageElement | HTMLVideoElement | null = null;
   if (layer.type === "video") {
     const vid = getOrLoadVideo(cache, layer.url, onMediaReady);
-    if (vid.readyState >= 2) mediaSource = vid;
+    if (vid.videoWidth > 0 && (vid.readyState >= 2 || (vid.readyState >= 1 && vid.seeking))) {
+      mediaSource = vid;
+    }
   } else {
     mediaSource = getOrLoadImage(cache, layer.url, onMediaReady);
   }
@@ -1631,9 +1710,20 @@ export function renderLayerOverlay(
   };
 }
 
+export interface ActiveClipBounds {
+  id: string;
+  cx: number;
+  cy: number;
+  w: number;
+  h: number;
+  scale: number;
+  rotation: number;
+}
+
 export interface RenderFrameResult {
   textBounds: TextBounds[];
   layerBounds: LayerBounds[];
+  activeClipBounds: ActiveClipBounds | null;
 }
 
 export interface RenderFrameOptions {
@@ -1678,6 +1768,7 @@ export function renderFrame({
   ctx.fillRect(0, 0, width, height);
 
   const timings = computeClipTimings(clips);
+  let activeClipBounds: ActiveClipBounds | null = null;
 
   if (!trackControls?.videoHidden) {
     if (timings.length === 0) {
@@ -1736,6 +1827,21 @@ export function renderFrame({
         const localTime = Math.max(0, Math.min(active.clip.duration, currentTime - active.startTime));
         const fb = allUrls.filter((u) => u !== active!.clip.url);
         renderClipToContext(ctx, active.clip, localTime, width, height, cache, onMediaReady, fb, isExporting);
+
+        const animScale = evaluateKeyframes(active.clip.keyframes?.scale, localTime, active.clip.scale ?? 100);
+        const animRotation = evaluateKeyframes(active.clip.keyframes?.rotation, localTime, active.clip.rotation ?? 0);
+        const animPosX = evaluateKeyframes(active.clip.keyframes?.x, localTime, active.clip.posX ?? 0.5);
+        const animPosY = evaluateKeyframes(active.clip.keyframes?.y, localTime, active.clip.posY ?? 0.5);
+        const s = animScale / 100;
+        activeClipBounds = {
+          id: active.clip.id,
+          cx: animPosX * width,
+          cy: animPosY * height,
+          w: width * s,
+          h: height * s,
+          scale: animScale,
+          rotation: animRotation,
+        };
       }
     }
   }
@@ -1782,5 +1888,5 @@ export function renderFrame({
   }
 
   ctx.restore();
-  return { textBounds, layerBounds };
+  return { textBounds, layerBounds, activeClipBounds };
 }

@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Keyboard,
   Monitor,
+  MonitorDown,
   Redo2,
   Save,
   Undo2,
@@ -30,6 +31,8 @@ interface TopHeaderProps {
   onLoadProject: () => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
+  showInstallButton?: boolean;
+  onOpenInstall?: () => void;
 }
 
 export function TopHeader({
@@ -48,6 +51,8 @@ export function TopHeader({
   onLoadProject,
   onOpenExport,
   onOpenShortcuts,
+  showInstallButton,
+  onOpenInstall,
 }: TopHeaderProps) {
   const [sizeMenuOpen, setSizeMenuOpen] = useState(false);
   const [customW, setCustomW] = useState(String(canvasWidth));
@@ -254,6 +259,16 @@ export function TopHeader({
           <Save className="w-3.5 h-3.5" />
           <span>Save</span>
         </button>
+        {showInstallButton && onOpenInstall && (
+          <button
+            onClick={onOpenInstall}
+            title="Download & install DrishyaCut app"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181b23] hover:bg-[#232836] border border-[#2d3345] text-xs font-medium text-[#e6e8f0] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <MonitorDown className="w-3.5 h-3.5 text-[#38bdf8]" />
+            <span className="hidden md:inline">Install App</span>
+          </button>
+        )}
         <button
           onClick={onOpenExport}
           className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-[#e85d35] hover:bg-[#f26c44] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"

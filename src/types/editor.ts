@@ -209,12 +209,13 @@ export interface TimelineClip {
   adjustments: ColorAdjustments;
   effects: AppliedEffect[];
   bgRemoval: BackgroundRemovalConfig;
-  scale?: number; // 50 - 250%
+  scale?: number; // 20 - 400%
   posX?: number; // 0 - 1 normalized center X (default 0.5)
   posY?: number; // 0 - 1 normalized center Y (default 0.5)
-  rotation?: number; // -180 to 180 deg
+  rotation?: number; // -360 to 360 deg
   flipH?: boolean;
   flipV?: boolean;
+  blendMode?: BlendModeType;
   opacity: number;
   speed: number; // 0.25 - 4.0
   muted: boolean;

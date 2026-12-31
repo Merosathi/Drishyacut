@@ -45,6 +45,9 @@ import { InspectorPanel } from "./components/InspectorPanel";
 import { TimelinePanel } from "./components/TimelinePanel";
 import { ExportModal } from "./components/ExportModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
+import { InstallAppModal } from "./components/InstallAppModal";
+import { OfflineIndicator } from "./components/OfflineIndicator";
+import { usePWAInstall } from "./hooks/usePWAInstall";
 
 const STORAGE_KEY = "drishyacut_project_v3";
 
@@ -150,6 +153,9 @@ export default function App() {
   const [zoom, setZoom] = useState(64);
   const [exportOpen, setExportOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
+  const [rightPanelMode, setRightPanelMode] = useState<"inspector" | "effect-controls">("inspector");
+  const pwaInstall = usePWAInstall();
   const [renderVersion, setRenderVersion] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [externalTranscribeTarget, setExternalTranscribeTarget] = useState<AudioTrackItem | null>(null);
@@ -282,25 +288,47 @@ export default function App() {
       const timings = computeClipTimings(project.clips);
       const globalAudioMuted = isMuted || project.trackControls.audioMuted;
 
+      const tryPlayVideo = (vid: HTMLVideoElement) => {
+        if (!vid.paused) return;
+        const playPromise = vid.play();
+        if (playPromise && typeof playPromise.catch === "function") {
+          playPromise.catch(() => {
+            // If browser blocks unmuted autoplay, mute the video element so visual playback always runs
+            if (!vid.muted) {
+              vid.muted = true;
+              vid.play().catch(() => undefined);
+            }
+          });
+        }
+      };
+
       for (const t of timings) {
         if (t.clip.type !== "video") continue;
         const vid = getOrLoadVideo(mediaCacheRef.current, t.clip.url, bumpRender);
         const inside = time >= t.startTime - 0.1 && time <= t.endTime + 0.1;
         vid.muted = globalAudioMuted || t.clip.muted || !inside;
         vid.volume = Math.max(0, Math.min(1, t.clip.volume / 100));
-        vid.playbackRate = t.clip.speed || 1;
+        const rate = Math.max(0.25, Math.min(4, t.clip.speed || 1));
+        if (Math.abs(vid.playbackRate - rate) > 0.01) vid.playbackRate = rate;
 
-        const targetVidTime = t.clip.trimStart + Math.max(0, time - t.startTime) * (t.clip.speed || 1);
+        const targetVidTime = t.clip.trimStart + Math.max(0, time - t.startTime) * rate;
         if (inside) {
-          if (Math.abs(vid.currentTime - targetVidTime) > (playing ? 0.25 : 0.05)) {
-            try {
-              vid.currentTime = Math.min(vid.duration || targetVidTime, targetVidTime);
-            } catch {
-              // ignore seek race
+          if (vid.readyState >= 1) {
+            const clampedTarget = Number.isFinite(vid.duration) && vid.duration > 0
+              ? Math.max(0, Math.min(vid.duration - 0.01, targetVidTime))
+              : Math.max(0, targetVidTime);
+            const drift = Math.abs(vid.currentTime - clampedTarget);
+            const threshold = playing ? 0.45 : 0.04;
+            if (drift > threshold && (!playing || !vid.seeking)) {
+              try {
+                vid.currentTime = clampedTarget;
+              } catch {
+                // ignore seek race
+              }
             }
           }
-          if (playing && vid.paused) vid.play().catch(() => undefined);
-          else if (!playing && !vid.paused) vid.pause();
+          if (playing) tryPlayVideo(vid);
+          else if (!vid.paused) vid.pause();
         } else if (!vid.paused) {
           vid.pause();
         }
@@ -314,15 +342,22 @@ export default function App() {
         vid.muted = true;
         const targetVidTime = layer.trimStart + Math.max(0, time - layer.startTime);
         if (inside) {
-          if (Math.abs(vid.currentTime - targetVidTime) > (playing ? 0.25 : 0.05)) {
-            try {
-              vid.currentTime = Math.min(vid.duration || targetVidTime, targetVidTime);
-            } catch {
-              // ignore seek race
+          if (vid.readyState >= 1) {
+            const clampedTarget = Number.isFinite(vid.duration) && vid.duration > 0
+              ? Math.max(0, Math.min(vid.duration - 0.01, targetVidTime))
+              : Math.max(0, targetVidTime);
+            const drift = Math.abs(vid.currentTime - clampedTarget);
+            const threshold = playing ? 0.45 : 0.04;
+            if (drift > threshold && (!playing || !vid.seeking)) {
+              try {
+                vid.currentTime = clampedTarget;
+              } catch {
+                // ignore seek race
+              }
             }
           }
-          if (playing && vid.paused) vid.play().catch(() => undefined);
-          else if (!playing && !vid.paused) vid.pause();
+          if (playing) tryPlayVideo(vid);
+          else if (!vid.paused) vid.pause();
         } else if (!vid.paused) {
           vid.pause();
         }
@@ -340,7 +375,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isPlaying) syncMediaElements(currentTime, false);
-  }, [currentTime, isPlaying, isMuted, syncMediaElements]);
+  }, [currentTime, isPlaying, isMuted, renderVersion, syncMediaElements]);
 
   const playStartWallRef = useRef(0);
   const playStartTimeRef = useRef(0);
@@ -372,8 +407,14 @@ export default function App() {
   const handleTogglePlay = useCallback(() => {
     audioEngineRef.current?.unlock();
     setIsPlaying((prev) => {
-      if (!prev && currentTime >= totalDuration - 0.05) setCurrentTime(0);
-      return !prev;
+      const nextPlaying = !prev;
+      const startTime = nextPlaying && currentTime >= totalDuration - 0.05 ? 0 : currentTime;
+      if (nextPlaying && startTime === 0 && currentTime >= totalDuration - 0.05) {
+        setCurrentTime(0);
+      }
+      // Kick media play/pause synchronously inside user gesture for browser autoplay compliance
+      syncMediaElementsRef.current(startTime, nextPlaying);
+      return nextPlaying;
     });
   }, [currentTime, totalDuration]);
 
@@ -426,7 +467,12 @@ export default function App() {
       const url = URL.createObjectURL(file);
       const name = file.name.replace(/\.[^.]+$/, "");
 
-      if (file.type.startsWith("image/")) {
+      const lowerName = file.name.toLowerCase();
+      const isImage = file.type.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp|avif)$/i.test(lowerName);
+      const isVideo = file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv|ogv)$/i.test(lowerName);
+      const isAudio = file.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(lowerName);
+
+      if (isImage) {
         newAssets.push({
           id: uid("img"),
           name,
@@ -434,9 +480,9 @@ export default function App() {
           url,
           thumbnailUrl: url,
           duration: 4.0,
-          mimeType: file.type,
+          mimeType: file.type || "image/jpeg",
         });
-      } else if (file.type.startsWith("video/")) {
+      } else if (isVideo) {
         const dur = await new Promise<number>((resolve) => {
           const v = document.createElement("video");
           v.preload = "metadata";
@@ -451,9 +497,9 @@ export default function App() {
           type: "video",
           url,
           duration: Math.max(1.5, Number(dur.toFixed(2))),
-          mimeType: file.type,
+          mimeType: file.type || "video/mp4",
         });
-      } else if (file.type.startsWith("audio/")) {
+      } else if (isAudio) {
         const dur = await new Promise<number>((resolve) => {
           const a = document.createElement("audio");
           a.preload = "metadata";
@@ -469,7 +515,7 @@ export default function App() {
           type: "audio",
           url,
           duration: Math.max(1.5, Number(dur.toFixed(2))),
-          mimeType: file.type,
+          mimeType: file.type || "audio/mpeg",
           waveform,
         });
       }
@@ -1297,6 +1343,8 @@ export default function App() {
           setExportOpen(true);
         }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        showInstallButton={!pwaInstall.isInstalled}
+        onOpenInstall={() => setInstallOpen(true)}
       />
 
       <input ref={projectFileInputRef} type="file" accept="application/json" className="hidden" onChange={handleLoadProjectFile} />
@@ -1336,6 +1384,7 @@ export default function App() {
           isPlaying={isPlaying}
           isMuted={isMuted || project.trackControls.audioMuted}
           previewQuality={previewQuality}
+          selectedClipId={selected?.kind === "clip" ? selected.id : null}
           selectedTextId={selected?.kind === "text" ? selected.id : null}
           selectedLayerId={selected?.kind === "layer" ? selected.id : null}
           mediaCache={mediaCacheRef.current}
@@ -1345,12 +1394,16 @@ export default function App() {
           onSeek={handleSeek}
           onToggleMute={() => setIsMuted((m) => !m)}
           onSplitAtPlayhead={handleSplitAtPlayhead}
+          onSelectClip={(id) => setSelected({ kind: "clip", id })}
+          onTransformClip={(id, patch, discrete = false) => handleUpdateClip(id, patch, discrete)}
           onSelectText={(id) => setSelected({ kind: "text", id })}
           onMoveText={(id, x, y) => handleUpdateText(id, { x, y })}
           onSelectLayer={(id) => setSelected({ kind: "layer", id })}
           onMoveLayer={(id, x, y) => handleUpdateLayer(id, { x, y })}
+          onTransformLayer={(id, patch, discrete = false) => handleUpdateLayer(id, patch, discrete)}
           onZoomLayer={handleZoomLayer}
           onDropPayloadOnPreview={handleDropPayloadOnPreview}
+          onOpenEffectControls={() => setRightPanelMode("effect-controls")}
           onMediaReady={bumpRender}
         />
 
@@ -1361,7 +1414,11 @@ export default function App() {
           texts={project.texts}
           audioTracks={project.audioTracks}
           mediaLibrary={project.mediaLibrary}
+          canvasWidth={project.canvasWidth}
+          canvasHeight={project.canvasHeight}
           currentTime={currentTime}
+          panelMode={rightPanelMode}
+          onPanelModeChange={setRightPanelMode}
           onSeek={handleSeek}
           onUpdateClip={handleUpdateClip}
           onApplyColorToAllClips={handleApplyColorToAllClips}
@@ -1444,6 +1501,19 @@ export default function App() {
         isOpen={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
       />
+
+      <InstallAppModal
+        isOpen={installOpen}
+        onClose={() => setInstallOpen(false)}
+        isInstallable={pwaInstall.isInstallable}
+        isInstalled={pwaInstall.isInstalled}
+        isIOS={pwaInstall.isIOS}
+        isAndroid={pwaInstall.isAndroid}
+        isInIframe={pwaInstall.isInIframe}
+        onTriggerInstall={pwaInstall.install}
+      />
+
+      <OfflineIndicator />
 
       {toast && (
         <div className="fixed bottom-[284px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg bg-[#1c202b] border border-[#32384c] text-xs font-medium text-white shadow-xl pointer-events-none">

@@ -36,10 +36,107 @@ import {
   upsertKeyframe,
 } from "../utils/keyframes";
 
+interface ScrubNumberProps {
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  decimals?: number;
+  suffix?: string;
+  sensitivity?: number;
+  title?: string;
+  onChange: (next: number) => void;
+}
+
+/**
+ * Premiere Pro-style blue scrubbable numeric control.
+ * Drag horizontally to scrub smoothly (Shift = 5x faster, Alt = 0.2x precision).
+ * Double-click to type an exact value.
+ */
+function ScrubNumber({
+  value,
+  min,
+  max,
+  step = 0.1,
+  decimals = 1,
+  suffix = "",
+  sensitivity = 0.5,
+  title = "Drag left/right to scrub · Double-click to type",
+  onChange,
+}: ScrubNumberProps) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const dragRef = useRef<{ startX: number; startVal: number } | null>(null);
+
+  const clamp = (v: number) => Math.max(min, Math.min(max, v));
+
+  if (editing) {
+    return (
+      <input
+        type="number"
+        autoFocus
+        step={step}
+        value={draft}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          const parsed = parseFloat(draft);
+          if (Number.isFinite(parsed)) onChange(clamp(parsed));
+          setEditing(false);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const parsed = parseFloat(draft);
+            if (Number.isFinite(parsed)) onChange(clamp(parsed));
+            setEditing(false);
+          } else if (e.key === "Escape") {
+            setEditing(false);
+          }
+        }}
+        className="w-[58px] bg-[#0c0e13] border border-[#38bdf8] rounded px-1 py-0.5 font-mono text-[11px] text-white outline-none text-right"
+      />
+    );
+  }
+
+  return (
+    <span
+      title={title}
+      onDoubleClick={() => {
+        setDraft(value.toFixed(decimals));
+        setEditing(true);
+      }}
+      onPointerDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        dragRef.current = { startX: e.clientX, startVal: value };
+      }}
+      onPointerMove={(e) => {
+        if (!dragRef.current) return;
+        const dx = e.clientX - dragRef.current.startX;
+        const mult = e.shiftKey ? 5 : e.altKey ? 0.2 : 1;
+        const next = clamp(dragRef.current.startVal + dx * sensitivity * mult);
+        onChange(Number(next.toFixed(decimals)));
+      }}
+      onPointerUp={() => {
+        dragRef.current = null;
+      }}
+      onPointerCancel={() => {
+        dragRef.current = null;
+      }}
+      className="font-mono text-[11px] font-medium text-[#38bdf8] hover:text-[#7dd3fc] hover:underline decoration-dashed underline-offset-2 cursor-ew-resize select-none px-0.5 rounded hover:bg-[#38bdf8]/10 transition-colors"
+    >
+      {value.toFixed(decimals)}
+      {suffix}
+    </span>
+  );
+}
+
 interface EffectControlsPanelProps {
   selected: SelectedItem;
   clips: TimelineClip[];
   layers: LayerItem[];
+  canvasWidth: number;
+  canvasHeight: number;
   currentTime: number;
   onSeek: (time: number) => void;
   onUpdateClip: (id: string, patch: Partial<TimelineClip>, discrete?: boolean) => void;
@@ -68,6 +165,8 @@ export function EffectControlsPanel({
   selected,
   clips,
   layers,
+  canvasWidth,
+  canvasHeight,
   currentTime,
   onSeek,
   onUpdateClip,
@@ -75,10 +174,13 @@ export function EffectControlsPanel({
 }: EffectControlsPanelProps) {
   const [motionOpen, setMotionOpen] = useState(true);
   const [opacityOpen, setOpacityOpen] = useState(true);
-  const [timeOpen, setTimeOpen] = useState(false);
+  const [timeOpen, setTimeOpen] = useState(true);
   const [colorOpen, setColorOpen] = useState(false);
   const [fxOpen, setFxOpen] = useState(true);
   const rulerRef = useRef<HTMLDivElement | null>(null);
+
+  const safeW = Math.max(240, canvasWidth || 1920);
+  const safeH = Math.max(240, canvasHeight || 1080);
 
   const clipTimings = useMemo(() => computeClipTimings(clips), [clips]);
 
@@ -118,7 +220,7 @@ export function EffectControlsPanel({
         <Sparkles className="w-6 h-6 text-[#565d72] mb-2.5" />
         <h3 className="text-xs font-semibold text-[#e6e8f0] mb-1">Effect Controls</h3>
         <p className="text-[11px] text-[#8a91a6] leading-relaxed">
-          Select a video clip, photo, or overlay layer on the timeline to animate Motion, Opacity, Color, and Effects with keyframes.
+          Select a video clip, photo, or overlay layer on the timeline to scrub Position, Scale, Rotation, Opacity, Blend Mode, and keyframes.
         </p>
       </div>
     );
@@ -212,23 +314,33 @@ export function EffectControlsPanel({
       ? evaluateKeyframes(target.keyframes.opacity, localTime, target.clip.opacity)
       : evaluateKeyframes(target.keyframes.opacity, localTime, target.layer.opacity);
 
+  const posXPx = currentX * safeW;
+  const posYPx = currentY * safeH;
+  const posStopwatchOn =
+    Boolean(target.keyframes.x?.length) || Boolean(target.keyframes.y?.length);
+
   const adj: ColorAdjustments = {
     ...DEFAULT_ADJUSTMENTS,
     ...(target.kind === "clip" ? target.clip.adjustments : target.layer.adjustments),
   };
 
+  const activeBlendMode: BlendModeType =
+    target.kind === "clip" ? target.clip.blendMode || "source-over" : target.layer.blendMode || "source-over";
+
   const renderKeyframeRow = (opts: {
     prop: KeyframeProperty;
     label: string;
-    displayVal: string;
-    value: number;
+    scrubValue: number;
     min: number;
     max: number;
     step: number;
+    decimals?: number;
+    suffix?: string;
+    sensitivity?: number;
     rawValueForKf: number;
-    defaultVal: number;
-    onValueChange: (sliderVal: number) => void;
+    onValueChange: (val: number) => void;
     onReset: () => void;
+    showSlider?: boolean;
   }) => {
     const points = target.keyframes[opts.prop] || [];
     const stopwatchOn = points.length > 0;
@@ -253,9 +365,16 @@ export function EffectControlsPanel({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <span className="font-mono text-[10px] text-[#38bdf8] min-w-[36px] text-right">
-              {opts.displayVal}
-            </span>
+            <ScrubNumber
+              value={opts.scrubValue}
+              min={opts.min}
+              max={opts.max}
+              step={opts.step}
+              decimals={opts.decimals ?? 1}
+              suffix={opts.suffix ?? ""}
+              sensitivity={opts.sensitivity ?? 0.5}
+              onChange={opts.onValueChange}
+            />
             {stopwatchOn && (
               <div className="flex items-center gap-0.5">
                 <button
@@ -293,17 +412,18 @@ export function EffectControlsPanel({
           </div>
         </div>
 
-        <input
-          type="range"
-          min={opts.min}
-          max={opts.max}
-          step={opts.step}
-          value={opts.value}
-          onChange={(e) => opts.onValueChange(parseFloat(e.target.value))}
-          className="studio-slider w-full"
-        />
+        {(opts.showSlider ?? true) && (
+          <input
+            type="range"
+            min={opts.min}
+            max={opts.max}
+            step={opts.step}
+            value={Math.max(opts.min, Math.min(opts.max, opts.scrubValue))}
+            onChange={(e) => opts.onValueChange(parseFloat(e.target.value))}
+            className="studio-slider w-full"
+          />
+        )}
 
-        {/* Mini Keyframe Lane */}
         {stopwatchOn && (
           <div className="relative h-3 rounded bg-[#0c0e13] border border-[#222634] mt-0.5">
             <div
@@ -397,55 +517,97 @@ export function EffectControlsPanel({
           </div>
           {motionOpen && (
             <div className="px-3 py-2 space-y-1">
-              {renderKeyframeRow({
-                prop: "x",
-                label: "Position X",
-                displayVal: `${Math.round(currentX * 100)}%`,
-                value: Math.round(currentX * 100),
-                min: 0,
-                max: 100,
-                step: 1,
-                rawValueForKf: currentX,
-                defaultVal: 0.5,
-                onValueChange: (v) => setPropValue("x", v / 100),
-                onReset: () => setPropValue("x", 0.5),
-              })}
-              {renderKeyframeRow({
-                prop: "y",
-                label: "Position Y",
-                displayVal: `${Math.round(currentY * 100)}%`,
-                value: Math.round(currentY * 100),
-                min: 0,
-                max: 100,
-                step: 1,
-                rawValueForKf: currentY,
-                defaultVal: 0.5,
-                onValueChange: (v) => setPropValue("y", v / 100),
-                onReset: () => setPropValue("y", 0.5),
-              })}
+              {/* Premiere Pro-style side-by-side pixel Position X / Y row */}
+              <div className="py-1.5 border-b border-[#1d202b] space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        if (posStopwatchOn) {
+                          const cleared = clearPropertyKeyframes(
+                            clearPropertyKeyframes(target.keyframes, "x"),
+                            "y"
+                          );
+                          applyKeyframes(cleared, true);
+                        } else {
+                          const withX = upsertKeyframe(target.keyframes, "x", localTime, currentX);
+                          applyKeyframes(upsertKeyframe(withX, "y", localTime, currentY), true);
+                        }
+                      }}
+                      title="Toggle Position keyframes"
+                      className={`p-0.5 rounded cursor-pointer transition-colors ${
+                        posStopwatchOn ? "text-[#38bdf8]" : "text-[#5f677d] hover:text-white"
+                      }`}
+                    >
+                      <Timer className="w-3 h-3" />
+                    </button>
+                    <span className="text-[11px] text-[#c8cddb]">Position</span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <ScrubNumber
+                      value={posXPx}
+                      min={-safeW}
+                      max={safeW * 2}
+                      step={1}
+                      decimals={1}
+                      sensitivity={2.5}
+                      title="Position X (px) — drag or double-click"
+                      onChange={(px) => setPropValue("x", px / safeW)}
+                    />
+                    <ScrubNumber
+                      value={posYPx}
+                      min={-safeH}
+                      max={safeH * 2}
+                      step={1}
+                      decimals={1}
+                      sensitivity={2.5}
+                      title="Position Y (px) — drag or double-click"
+                      onChange={(px) => setPropValue("y", px / safeH)}
+                    />
+                    <button
+                      onClick={() => {
+                        setPropValue("x", 0.5);
+                        setPropValue("y", 0.5);
+                      }}
+                      title="Center Position"
+                      className="p-0.5 text-[#5f677d] hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[9px] text-[#6d748a] pl-5">
+                  Drag directly on preview monitor or scrub blue numbers
+                </p>
+              </div>
+
               {renderKeyframeRow({
                 prop: "scale",
                 label: "Scale",
-                displayVal: `${Math.round(currentScalePct)}%`,
-                value: Math.round(currentScalePct),
-                min: target.kind === "layer" ? 10 : 50,
-                max: 300,
-                step: 1,
+                scrubValue: currentScalePct,
+                min: target.kind === "layer" ? 8 : 20,
+                max: 400,
+                step: 0.5,
+                decimals: 1,
+                suffix: "%",
+                sensitivity: 0.4,
                 rawValueForKf: target.kind === "layer" ? currentScalePct / 100 : currentScalePct,
-                defaultVal: target.kind === "layer" ? 35 : 100,
                 onValueChange: (v) => setPropValue("scale", target.kind === "layer" ? v / 100 : v),
                 onReset: () => setPropValue("scale", target.kind === "layer" ? 0.35 : 100),
               })}
+
               {renderKeyframeRow({
                 prop: "rotation",
                 label: "Rotation",
-                displayVal: `${Math.round(currentRot)}°`,
-                value: Math.round(currentRot),
-                min: -180,
-                max: 180,
-                step: 1,
+                scrubValue: currentRot,
+                min: -360,
+                max: 360,
+                step: 0.5,
+                decimals: 1,
+                suffix: "°",
+                sensitivity: 0.5,
                 rawValueForKf: currentRot,
-                defaultVal: 0,
                 onValueChange: (v) => setPropValue("rotation", v),
                 onReset: () => setPropValue("rotation", 0),
               })}
@@ -486,7 +648,7 @@ export function EffectControlsPanel({
           )}
         </div>
 
-        {/* OPACITY & BLEND */}
+        {/* OPACITY & BLEND MODE (for both clips and layers) */}
         <div>
           <button
             onClick={() => setOpacityOpen((v) => !v)}
@@ -501,31 +663,34 @@ export function EffectControlsPanel({
               {renderKeyframeRow({
                 prop: "opacity",
                 label: "Opacity",
-                displayVal: `${Math.round(currentOpacity)}%`,
-                value: Math.round(currentOpacity),
+                scrubValue: currentOpacity,
                 min: 0,
                 max: 100,
                 step: 1,
+                decimals: 1,
+                suffix: "%",
+                sensitivity: 0.4,
                 rawValueForKf: currentOpacity,
-                defaultVal: 100,
                 onValueChange: (v) => setPropValue("opacity", v),
                 onReset: () => setPropValue("opacity", 100),
               })}
 
-              {target.kind === "layer" && (
-                <div>
-                  <label className="block text-[10px] text-[#9ea5b8] mb-1">Blend Mode</label>
-                  <select
-                    value={target.layer.blendMode}
-                    onChange={(e) => onUpdateLayer(target.layer.id, { blendMode: e.target.value as BlendModeType }, true)}
-                    className="w-full bg-[#1a1d26] border border-[#2a2f3e] rounded px-2 py-1 text-[11px] text-white outline-none"
-                  >
-                    {BLEND_MODES.map((m) => (
-                      <option key={m.id} value={m.id}>{m.label}</option>
-                    ))}
-                  </select>
-                </div>
-              )}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <label className="text-[11px] text-[#9ea5b8]">Blend Mode</label>
+                <select
+                  value={activeBlendMode}
+                  onChange={(e) => {
+                    const bm = e.target.value as BlendModeType;
+                    if (target.kind === "clip") onUpdateClip(target.clip.id, { blendMode: bm }, true);
+                    else onUpdateLayer(target.layer.id, { blendMode: bm }, true);
+                  }}
+                  className="bg-[#1a1d26] border border-[#2a2f3e] rounded px-2 py-1 text-[11px] text-white outline-none cursor-pointer"
+                >
+                  {BLEND_MODES.map((m) => (
+                    <option key={m.id} value={m.id}>{m.label}</option>
+                  ))}
+                </select>
+              </div>
             </div>
           )}
         </div>
@@ -544,9 +709,18 @@ export function EffectControlsPanel({
             {timeOpen && (
               <div className="px-3 py-2.5 space-y-2.5">
                 <div>
-                  <div className="flex justify-between text-[10px] mb-1">
+                  <div className="flex items-center justify-between text-[11px] mb-1.5">
                     <span className="text-[#9ea5b8]">Speed</span>
-                    <span className="font-mono text-white">{target.clip.speed}x</span>
+                    <ScrubNumber
+                      value={(target.clip.speed || 1) * 100}
+                      min={25}
+                      max={400}
+                      step={5}
+                      decimals={0}
+                      suffix="%"
+                      sensitivity={1.0}
+                      onChange={(pct) => onUpdateClip(target.clip.id, { speed: Number((pct / 100).toFixed(2)) })}
+                    />
                   </div>
                   <div className="grid grid-cols-6 gap-1">
                     {SPEED_OPTIONS.map((spd) => (
@@ -554,7 +728,7 @@ export function EffectControlsPanel({
                         key={spd}
                         onClick={() => onUpdateClip(target.clip.id, { speed: spd }, true)}
                         className={`py-1 rounded text-[10px] font-mono border cursor-pointer ${
-                          target.clip.speed === spd
+                          Math.abs((target.clip.speed || 1) - spd) < 0.01
                             ? "bg-[#e85d35]/20 border-[#e85d35] text-white"
                             : "bg-[#1a1d26] border-[#262a36] text-[#9ea5b8]"
                         }`}
