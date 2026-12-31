@@ -44,6 +44,7 @@ import { PreviewMonitor } from "./components/PreviewMonitor";
 import { InspectorPanel } from "./components/InspectorPanel";
 import { TimelinePanel } from "./components/TimelinePanel";
 import { ExportModal } from "./components/ExportModal";
+import { AudioWaveformStudio } from "./components/AudioWaveformStudio";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { InstallAppModal } from "./components/InstallAppModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
@@ -152,6 +153,7 @@ export default function App() {
   const [previewQuality, setPreviewQuality] = useState<PreviewQuality>("balanced");
   const [zoom, setZoom] = useState(64);
   const [exportOpen, setExportOpen] = useState(false);
+  const [editingAudioTrackId, setEditingAudioTrackId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [rightPanelMode, setRightPanelMode] = useState<"inspector" | "effect-controls">("inspector");
@@ -510,7 +512,7 @@ export default function App() {
           a.src = url;
           setTimeout(() => resolve(8), 3000);
         });
-        const waveform = await extractAudioWaveform(file, 64);
+        const waveform = await extractAudioWaveform(file, 240);
         newAssets.push({
           id: uid("aud"),
           name,
@@ -569,9 +571,9 @@ export default function App() {
     commitProject((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
     setSelected({ kind: "clip", id: clipId });
 
-    // Automatically bring embedded video audio onto the Audio track (with waveform!)
+    // Automatically bring embedded video audio onto the Audio track (with high-res stereo waveform!)
     if (asset.type === "video") {
-      const audioInfo = await extractVideoAudioInfo(asset.url, 64);
+      const audioInfo = await extractVideoAudioInfo(asset.url, 240);
       if (audioInfo.hasAudio) {
         const linkedAudio: AudioTrackItem = {
           id: uid("track"),
@@ -592,6 +594,7 @@ export default function App() {
           effectIntensity: 65,
           linkedClipId: clipId,
           waveform: audioInfo.waveform,
+          waveformR: audioInfo.waveformR,
         };
         commitProject((prev) => ({
           ...prev,
@@ -664,6 +667,7 @@ export default function App() {
       effect: "none",
       effectIntensity: 65,
       waveform: asset.waveform || [],
+      waveformR: asset.waveformR,
     };
     commitProject((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, newTrack] }));
     setSelected({ kind: "audio", id: newTrack.id });
@@ -1066,6 +1070,7 @@ export default function App() {
             const offset = cutTime - audio.startTime;
             const ratio = audio.duration > 0 ? offset / audio.duration : 0.5;
             const [wf1, wf2] = sliceWaveform(audio.waveform, ratio);
+            const [wfR1, wfR2] = audio.waveformR ? sliceWaveform(audio.waveformR, ratio) : [undefined, undefined];
             const speed = audio.speed || 1;
             const firstAudio: AudioTrackItem = {
               ...audio,
@@ -1073,6 +1078,7 @@ export default function App() {
               fadeOut: 0,
               linkedClipId: audio.linkedClipId === splitClipRefId ? (firstClipId || undefined) : audio.linkedClipId,
               waveform: wf1,
+              waveformR: wfR1,
             };
             const secondAudio: AudioTrackItem = {
               ...audio,
@@ -1083,6 +1089,7 @@ export default function App() {
               fadeIn: 0,
               linkedClipId: audio.linkedClipId === splitClipRefId ? (secondClipId || undefined) : audio.linkedClipId,
               waveform: wf2,
+              waveformR: wfR2,
             };
             nextAudios.push(firstAudio, secondAudio);
             splitAudioCount += 1;
@@ -1492,6 +1499,11 @@ export default function App() {
           onRegisterGeneratedAsset={handleRegisterGeneratedAsset}
           externalTranscribeTarget={externalTranscribeTarget}
           onClearExternalTranscribeTarget={() => setExternalTranscribeTarget(null)}
+          audioTracks={project.audioTracks}
+          onOpenAudioEditor={(track) => {
+            setIsPlaying(false);
+            setEditingAudioTrackId(track.id);
+          }}
         />
 
         <PreviewMonitor
@@ -1621,6 +1633,10 @@ export default function App() {
         onDropPayloadOnClip={handleDropPayloadOnClip}
         onDropPayloadOnLayerTrack={handleDropPayloadOnLayerTrack}
         onDropPayloadOnTrack={handleDropPayloadOnTrack}
+        onOpenAudioEditor={(track) => {
+          setIsPlaying(false);
+          setEditingAudioTrackId(track.id);
+        }}
       />
 
       <ExportModal
@@ -1628,7 +1644,33 @@ export default function App() {
         onClose={() => setExportOpen(false)}
         project={project}
         totalDuration={totalDuration}
+        currentTime={currentTime}
         onSaveProjectJson={handleSaveProjectJson}
+      />
+
+      <AudioWaveformStudio
+        isOpen={Boolean(editingAudioTrackId)}
+        track={project.audioTracks.find((a) => a.id === editingAudioTrackId) || null}
+        onClose={() => setEditingAudioTrackId(null)}
+        onSaveEditedTrack={(trackId, payload) => {
+          commitProject((prev) => ({
+            ...prev,
+            audioTracks: prev.audioTracks.map((a) =>
+              a.id === trackId
+                ? {
+                    ...a,
+                    url: payload.url,
+                    duration: payload.duration,
+                    sourceDuration: payload.sourceDuration,
+                    trimStart: payload.trimStart,
+                    waveform: payload.waveform,
+                    waveformR: payload.waveformR,
+                  }
+                : a
+            ),
+          }));
+          showToast("Saved edited audio waveform to timeline");
+        }}
       />
 
       <ShortcutsModal

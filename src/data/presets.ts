@@ -324,19 +324,31 @@ export const MOTION_PRESETS: Array<{ id: MotionPreset; label: string }> = [
 export function computeExportDimensions(
   canvasWidth: number,
   canvasHeight: number,
-  resolution: ExportResolution
+  resolution: ExportResolution,
+  customWidth?: number,
+  customHeight?: number
 ): { width: number; height: number } {
   const safeW = Math.max(160, canvasWidth || 1920);
   const safeH = Math.max(160, canvasHeight || 1080);
 
   if (resolution === "custom") {
+    const cw = Math.max(160, Math.min(4096, customWidth || safeW));
+    const ch = Math.max(160, Math.min(4096, customHeight || safeH));
     return {
-      width: Math.round(safeW / 2) * 2,
-      height: Math.round(safeH / 2) * 2,
+      width: Math.max(2, Math.round(cw / 2) * 2),
+      height: Math.max(2, Math.round(ch / 2) * 2),
     };
   }
 
-  const maxTargetLongEdge: Record<Exclude<ExportResolution, "custom">, number> = {
+  if (resolution === "source") {
+    return {
+      width: Math.max(2, Math.round(safeW / 2) * 2),
+      height: Math.max(2, Math.round(safeH / 2) * 2),
+    };
+  }
+
+  const maxTargetLongEdge: Record<Exclude<ExportResolution, "custom" | "source">, number> = {
+    "480p": 854,
     "720p": 1280,
     "1080p": 1920,
     "2k": 2560,

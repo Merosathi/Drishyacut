@@ -103,7 +103,7 @@ export function generateDeterministicWaveform(seedText: string, bars = 64): numb
   return result;
 }
 
-export async function extractAudioWaveform(blobOrUrl: string | Blob, bars = 64): Promise<number[]> {
+export async function extractAudioWaveform(blobOrUrl: string | Blob, bars = 240): Promise<number[]> {
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return generateDeterministicWaveform(typeof blobOrUrl === "string" ? blobOrUrl : "audio", bars);
@@ -120,17 +120,19 @@ export async function extractAudioWaveform(blobOrUrl: string | Blob, bars = 64):
     const peaks: number[] = [];
 
     for (let i = 0; i < bars; i++) {
-      let sum = 0;
+      let peak = 0;
       const start = i * blockSize;
-      for (let j = 0; j < blockSize && start + j < channelData.length; j += Math.max(1, Math.floor(blockSize / 120))) {
-        sum += Math.abs(channelData[start + j]);
+      const stride = Math.max(1, Math.floor(blockSize / 160));
+      for (let j = 0; j < blockSize && start + j < channelData.length; j += stride) {
+        const v = Math.abs(channelData[start + j]);
+        if (v > peak) peak = v;
       }
-      peaks.push(sum);
+      peaks.push(peak);
     }
 
     const maxPeak = Math.max(...peaks, 0.001);
     await ctx.close().catch(() => undefined);
-    return peaks.map((p) => Math.max(0.12, Math.min(1, p / maxPeak)));
+    return peaks.map((p) => Math.max(0.03, Math.min(1, p / maxPeak)));
   } catch {
     return generateDeterministicWaveform(typeof blobOrUrl === "string" ? blobOrUrl : "fallback", bars);
   }
@@ -138,12 +140,12 @@ export async function extractAudioWaveform(blobOrUrl: string | Blob, bars = 64):
 
 export async function extractVideoAudioInfo(
   blobOrUrl: string | Blob,
-  bars = 64
-): Promise<{ hasAudio: boolean; waveform: number[] }> {
+  bars = 240
+): Promise<{ hasAudio: boolean; waveform: number[]; waveformR: number[] }> {
   let ctx: AudioContext | null = null;
   try {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return { hasAudio: false, waveform: [] };
+    if (!AudioCtx) return { hasAudio: false, waveform: [], waveformR: [] };
 
     const arrayBuffer =
       typeof blobOrUrl === "string"
@@ -153,27 +155,35 @@ export async function extractVideoAudioInfo(
     ctx = new AudioCtx();
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
     if (!audioBuffer || audioBuffer.numberOfChannels === 0 || audioBuffer.duration < 0.05) {
-      return { hasAudio: false, waveform: [] };
+      return { hasAudio: false, waveform: [], waveformR: [] };
     }
 
-    const channelData = audioBuffer.getChannelData(0);
-    const blockSize = Math.max(1, Math.floor(channelData.length / bars));
-    const peaks: number[] = [];
-    for (let i = 0; i < bars; i++) {
-      let sum = 0;
-      const start = i * blockSize;
-      const stride = Math.max(1, Math.floor(blockSize / 120));
-      for (let j = 0; j < blockSize && start + j < channelData.length; j += stride) {
-        sum += Math.abs(channelData[start + j]);
+    const computeChannelPeaks = (channelData: Float32Array): number[] => {
+      const blockSize = Math.max(1, Math.floor(channelData.length / bars));
+      const peaks: number[] = [];
+      for (let i = 0; i < bars; i++) {
+        let peak = 0;
+        const start = i * blockSize;
+        const stride = Math.max(1, Math.floor(blockSize / 160));
+        for (let j = 0; j < blockSize && start + j < channelData.length; j += stride) {
+          const v = Math.abs(channelData[start + j]);
+          if (v > peak) peak = v;
+        }
+        peaks.push(peak);
       }
-      peaks.push(sum);
-    }
+      const maxPeak = Math.max(...peaks, 0.0001);
+      return peaks.map((p) => Math.max(0.03, Math.min(1, p / maxPeak)));
+    };
 
-    const maxPeak = Math.max(...peaks, 0.0001);
-    const normalized = peaks.map((p) => Math.max(0.08, Math.min(1, p / maxPeak)));
-    return { hasAudio: true, waveform: normalized };
+    const left = computeChannelPeaks(audioBuffer.getChannelData(0));
+    const right =
+      audioBuffer.numberOfChannels > 1
+        ? computeChannelPeaks(audioBuffer.getChannelData(1))
+        : left.slice();
+
+    return { hasAudio: true, waveform: left, waveformR: right };
   } catch {
-    return { hasAudio: false, waveform: [] };
+    return { hasAudio: false, waveform: [], waveformR: [] };
   } finally {
     if (ctx) ctx.close().catch(() => undefined);
   }

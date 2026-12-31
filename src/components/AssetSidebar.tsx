@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  AudioWaveform,
   Check,
   Clapperboard,
   GripVertical,
@@ -64,6 +65,8 @@ interface AssetSidebarProps {
   onRegisterGeneratedAsset: (asset: MediaAsset) => void;
   externalTranscribeTarget: AudioTrackItem | null;
   onClearExternalTranscribeTarget: () => void;
+  audioTracks?: AudioTrackItem[];
+  onOpenAudioEditor?: (track: AudioTrackItem) => void;
 }
 
 const RAIL_ITEMS: Array<{ id: SidebarTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -108,6 +111,8 @@ export function AssetSidebar({
   onRegisterGeneratedAsset,
   externalTranscribeTarget,
   onClearExternalTranscribeTarget,
+  audioTracks = [],
+  onOpenAudioEditor,
 }: AssetSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
@@ -334,7 +339,7 @@ export function AssetSidebar({
     let audioAsset: MediaAsset | null = null;
     if (alsoAddAudio && audioBlob && audioPreviewUrl) {
       const url = URL.createObjectURL(audioBlob);
-      const waveform = await extractAudioWaveform(audioBlob, 64);
+      const waveform = await extractAudioWaveform(audioBlob, 240);
       audioAsset = {
         id: uid("audio"),
         name: audioFileName || "Voiceover",
@@ -947,11 +952,11 @@ export function AssetSidebar({
           </>
         )}
 
-        {/* AUDIO LIBRARY TAB */}
+        {/* AUDIO & WAVEFORM STUDIO TAB */}
         {activeTab === "audio" && (
           <>
             <div className="px-4 py-3 border-b border-[#232734] flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">Audio & Music</h2>
+              <h2 className="text-sm font-semibold text-white">Audio Studio</h2>
               <button
                 onClick={() => audioInputRef.current?.click()}
                 className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#2d9b8f] hover:bg-[#35b3a5] text-white text-xs font-medium cursor-pointer transition-colors"
@@ -972,12 +977,56 @@ export function AssetSidebar({
               />
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {/* Active Timeline Tracks with direct Waveform Editor launch */}
+              {audioTracks.length > 0 && (
+                <div className="space-y-2 pb-3 border-b border-[#232734]">
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#2ee6a6] px-0.5">
+                    Timeline Audio ({audioTracks.length})
+                  </div>
+                  {audioTracks.map((tr) => (
+                    <div
+                      key={tr.id}
+                      className="p-2.5 rounded-lg bg-[#0a1715] border border-[#2ee6a6]/35 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#e6fff6] truncate">{tr.name}</span>
+                        <span className="text-[10px] font-mono text-[#7dd3c8] shrink-0">
+                          {formatShortTime(tr.duration)}
+                        </span>
+                      </div>
+                      <div className="h-8 rounded bg-[#05080a] border border-[#1a2e29] flex items-center gap-[1px] px-1 overflow-hidden">
+                        {(tr.waveform || []).slice(0, 64).map((v, i) => (
+                          <div
+                            key={i}
+                            className="flex-1 rounded-full bg-[#2ee6a6]/85"
+                            style={{ height: `${Math.max(8, Math.min(92, Math.round(v * 90)))}%` }}
+                          />
+                        ))}
+                      </div>
+                      {onOpenAudioEditor && (
+                        <button
+                          onClick={() => onOpenAudioEditor(tr)}
+                          className="w-full py-1.5 rounded-md bg-[#2ee6a6]/15 hover:bg-[#2ee6a6]/25 border border-[#2ee6a6]/50 text-[#2ee6a6] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <AudioWaveform className="w-3.5 h-3.5" />
+                          <span>Open Waveform Editor</span>
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6d748a] px-0.5">
+                Library Files
+              </div>
+
               {audioMedia.length === 0 ? (
-                <div className="py-10 px-4 text-center space-y-3">
-                  <Music className="w-7 h-7 text-[#454d66] mx-auto" />
+                <div className="py-8 px-4 text-center space-y-3 rounded-lg border border-dashed border-[#2c3345] bg-[#141720]">
+                  <Music className="w-6 h-6 text-[#2ee6a6]/70 mx-auto" />
                   <p className="text-xs text-[#8a91a6] leading-relaxed">
-                    Upload MP3, WAV, or M4A music and voiceover files for your timeline.
+                    Upload MP3, WAV, or M4A music and voiceover files, or add a video to edit its stereo waveform.
                   </p>
                   <button
                     onClick={() => audioInputRef.current?.click()}
@@ -991,11 +1040,11 @@ export function AssetSidebar({
                   <button
                     key={asset.id}
                     onClick={() => onAddAudioAsset(asset)}
-                    className="w-full p-2.5 rounded-lg bg-[#181b24] hover:bg-[#1f232e] border border-[#262a36] hover:border-[#2d9b8f] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                    className="w-full p-2.5 rounded-lg bg-[#181b24] hover:bg-[#1f232e] border border-[#262a36] hover:border-[#2ee6a6] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-md bg-[#2d9b8f]/15 flex items-center justify-center shrink-0">
-                        <Music className="w-4 h-4 text-[#2d9b8f]" />
+                      <div className="w-8 h-8 rounded-md bg-[#2ee6a6]/15 flex items-center justify-center shrink-0">
+                        <Music className="w-4 h-4 text-[#2ee6a6]" />
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-white truncate">{asset.name}</div>

@@ -274,7 +274,7 @@ export function TopHeader({
           className="flex items-center gap-2 px-4 py-1.5 rounded-lg bg-[#e85d35] hover:bg-[#f26c44] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Export 4K</span>
+          <span>Export</span>
         </button>
       </div>
     </header>

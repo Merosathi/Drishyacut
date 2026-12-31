@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftRight,
+  AudioWaveform,
   ChevronLeft,
   ChevronRight,
   Eye,
@@ -23,6 +24,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { AudioWaveformCanvas } from "./AudioWaveformCanvas";
 import {
   AudioTrackItem,
   DragPayload,
@@ -72,6 +74,7 @@ interface TimelinePanelProps {
   onDropPayloadOnClip: (clipId: string, payload: DragPayload) => void;
   onDropPayloadOnLayerTrack: (payload: DragPayload, dropTime: number) => void;
   onDropPayloadOnTrack: (payload: DragPayload) => void;
+  onOpenAudioEditor?: (track: AudioTrackItem) => void;
 }
 
 export function TimelinePanel({
@@ -110,6 +113,7 @@ export function TimelinePanel({
   onDropPayloadOnClip,
   onDropPayloadOnLayerTrack,
   onDropPayloadOnTrack,
+  onOpenAudioEditor,
 }: TimelinePanelProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
@@ -118,10 +122,10 @@ export function TimelinePanel({
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
   const [razorHoverTime, setRazorHoverTime] = useState<number | null>(null);
   const [trackHeights, setTrackHeights] = useState({
-    text: 38,
-    layer: 42,
-    video: 60,
-    audio: 44,
+    text: 34,
+    layer: 38,
+    video: 58,
+    audio: 66,
   });
 
   const startTrackResize = (
@@ -133,7 +137,7 @@ export function TimelinePanel({
     const startY = e.clientY;
     const startH = trackHeights[key];
     const onMove = (ev: PointerEvent) => {
-      const nextH = Math.max(32, Math.min(140, Math.round(startH + (ev.clientY - startY))));
+      const nextH = Math.max(32, Math.min(180, Math.round(startH + (ev.clientY - startY))));
       setTrackHeights((prev) => ({ ...prev, [key]: nextH }));
     };
     const onUp = () => {
@@ -317,7 +321,7 @@ export function TimelinePanel({
     selected?.kind === "clip" ? clips.findIndex((c) => c.id === selected.id) : -1;
 
   return (
-    <section className="h-[268px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
+    <section className="h-[282px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
       {/* Desktop Editing Toolbar */}
       <div className="h-9 shrink-0 px-3 border-b border-[#212531] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-0.5 shrink-0">
@@ -420,6 +424,22 @@ export function TimelinePanel({
             <ArrowLeftRight className="w-3.5 h-3.5 text-[#e85d35]" />
             <span>Transitions</span>
           </button>
+
+          {onOpenAudioEditor && audioTracks.length > 0 && (
+            <button
+              onClick={() => {
+                const target =
+                  (selected?.kind === "audio" && audioTracks.find((a) => a.id === selected.id)) ||
+                  audioTracks[0];
+                if (target) onOpenAudioEditor(target);
+              }}
+              title="Open Audio Waveform Editor (Audition-style stereo editor)"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#2ee6a6] hover:text-white hover:bg-[#2ee6a6]/20 whitespace-nowrap cursor-pointer"
+            >
+              <AudioWaveform className="w-3.5 h-3.5" />
+              <span>Wave Editor</span>
+            </button>
+          )}
 
           {selectedClipIndex >= 0 && (
             <>
@@ -973,31 +993,33 @@ export function TimelinePanel({
                 const isSelected =
                   (selected?.kind === "audio" && selected.id === track.id) ||
                   Boolean(linkedSelection && selected?.kind === "clip" && track.linkedClipId === selected.id);
-                const volScale = Math.max(0.08, Math.min(1.15, (track.volume ?? 100) / 100));
                 const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
                 const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
                 return (
                   <div
                     key={track.id}
                     onPointerDown={(e) => startAudioDrag(e, track, "move")}
-                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : linkedSelection ? "Linked with video · Toggle Link icon to edit separately" : "Independent audio clip"})`}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      if (onOpenAudioEditor) onOpenAudioEditor(track);
+                    }}
+                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Double-click to open Waveform Editor"})`}
                     style={{ left, width }}
-                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#2d9b8f]/20 border px-2 flex items-center overflow-hidden ${
+                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#071915] border px-2 flex items-center overflow-hidden ${
                       timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
                     } ${
-                      isSelected ? "border-white ring-2 ring-white z-10" : "border-[#2d9b8f]/55 hover:border-[#2d9b8f]"
+                      isSelected ? "border-white ring-2 ring-white z-10" : "border-[#2ee6a6]/60 hover:border-[#2ee6a6]"
                     } ${track.muted ? "opacity-40" : ""}`}
                   >
-                    {/* Volume-scaled Waveform */}
-                    <div className="absolute inset-0 flex items-center gap-[2px] px-1 opacity-55 pointer-events-none">
-                      {(track.waveform || []).map((v, i) => (
-                        <div
-                          key={i}
-                          className={`flex-1 rounded-full ${track.volume > 100 ? "bg-[#f59e0b]" : "bg-[#4ad3c4]"}`}
-                          style={{ height: `${Math.min(96, Math.max(8, Math.round(v * 76 * volScale)))}%` }}
-                        />
-                      ))}
-                    </div>
+                    {/* High-DPI Stereo Mint-Emerald Waveform Canvas */}
+                    <AudioWaveformCanvas
+                      waveform={track.waveform || []}
+                      waveformR={track.waveformR}
+                      widthPx={width}
+                      heightPx={Math.max(26, trackHeights.audio - 12)}
+                      volume={track.volume ?? 100}
+                      muted={track.muted}
+                    />
 
                     {/* Fade In / Fade Out transition overlays */}
                     {fiPct > 1 && (
@@ -1013,18 +1035,18 @@ export function TimelinePanel({
                       />
                     )}
 
-                    <div className="relative z-10 flex items-center justify-between w-full gap-1.5 pointer-events-none">
-                      <span className="text-[10px] font-medium text-[#b9f3ec] truncate">
+                    <div className="relative z-10 flex items-center justify-between w-full gap-1.5 pointer-events-none self-start pt-0.5">
+                      <span className="text-[10px] font-semibold text-[#e6fff6] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] truncate">
                         {track.name}
                       </span>
-                      <span className="text-[9px] font-mono text-[#7dd3c8] shrink-0">
+                      <span className="text-[9px] font-mono text-[#a7f3d0] bg-black/55 px-1 rounded shrink-0">
                         {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
                         {track.volume}%
                       </span>
                     </div>
                     <div
                       onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
-                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#4ad3c4]"
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#2ee6a6]"
                     />
                   </div>
                 );
@@ -1035,7 +1057,7 @@ export function TimelinePanel({
             {timelineTool === "razor" && razorHoverTime !== null && (
               <div
                 style={{ left: razorHoverTime * zoom }}
-                className="absolute top-0 bottom-0 w-px bg-[#e85d35] pointer-events-none z-25 border-l border-dashed border-[#ffab91]"
+                className="absolute top-0 bottom-0 w-px bg-[#e85d35] pointer-events-none z-[25] border-l border-dashed border-[#ffab91]"
               >
                 <div className="px-1 py-0.5 -ml-5 mt-0.5 rounded bg-[#e85d35] text-[9px] font-mono text-white whitespace-nowrap shadow">
                   {formatRulerTick(razorHoverTime)}

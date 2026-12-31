@@ -13,7 +13,16 @@ export type MediaType = "image" | "video" | "audio";
 
 export type PreviewQuality = "smooth" | "balanced" | "sharp";
 
-export type ExportResolution = "720p" | "1080p" | "2k" | "4k" | "custom";
+export type ExportResolution = "480p" | "720p" | "1080p" | "2k" | "4k" | "source" | "custom";
+
+export type ExportFormat =
+  | "h264"
+  | "hevc"
+  | "webm-vp9"
+  | "webm-vp8"
+  | "wav"
+  | "png"
+  | "jpeg";
 
 export type ExportSpeedPreset = "turbo" | "balanced" | "quality";
 
@@ -161,6 +170,7 @@ export interface MediaAsset {
   isBuiltIn?: boolean;
   mimeType?: string;
   waveform?: number[];
+  waveformR?: number[];
 }
 
 export interface ColorAdjustments {
@@ -304,6 +314,7 @@ export interface AudioTrackItem {
   effectIntensity?: number; // 0 - 100
   linkedClipId?: string;
   waveform: number[];
+  waveformR?: number[];
 }
 
 export interface TimelineMarker {
