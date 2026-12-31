@@ -1,0 +1,844 @@
+import React, { useMemo, useRef, useState } from "react";
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Flag,
+  Layers,
+  Lock,
+  Music,
+  Scissors,
+  Sparkles,
+  Trash2,
+  Type,
+  Unlock,
+  Video,
+  Volume2,
+  VolumeX,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
+import {
+  AudioTrackItem,
+  DragPayload,
+  LayerItem,
+  SelectedItem,
+  TextOverlay,
+  TimelineClip,
+  TimelineMarker,
+  TrackControls,
+} from "../types/editor";
+import { TRANSITION_PRESETS } from "../data/presets";
+import { computeClipTimings, formatShortTime } from "../utils/time";
+
+interface TimelinePanelProps {
+  clips: TimelineClip[];
+  layers: LayerItem[];
+  texts: TextOverlay[];
+  audioTracks: AudioTrackItem[];
+  markers: TimelineMarker[];
+  trackControls: TrackControls;
+  currentTime: number;
+  totalDuration: number;
+  zoom: number;
+  selected: SelectedItem;
+  onZoomChange: (zoom: number) => void;
+  onSeek: (time: number) => void;
+  onSelect: (item: SelectedItem) => void;
+  onSplitAtPlayhead: () => void;
+  onTrimStartToPlayhead: () => void;
+  onTrimEndToPlayhead: () => void;
+  onAddMarker: () => void;
+  onDeleteMarker: (id: string) => void;
+  onDeleteSelected: () => void;
+  onMoveClipOrder: (clipId: string, direction: -1 | 1) => void;
+  onResizeClipDuration: (clipId: string, newDuration: number) => void;
+  onUpdateLayerTiming: (id: string, startTime: number, duration: number) => void;
+  onUpdateTextTiming: (id: string, startTime: number, duration: number) => void;
+  onUpdateAudioTiming: (id: string, startTime: number, duration: number) => void;
+  onToggleTrackControl: (key: keyof TrackControls) => void;
+  onOpenTransitionsTab: () => void;
+  onOpenMediaForLayer: () => void;
+  onDropPayloadOnClip: (clipId: string, payload: DragPayload) => void;
+  onDropPayloadOnLayerTrack: (payload: DragPayload, dropTime: number) => void;
+  onDropPayloadOnTrack: (payload: DragPayload) => void;
+}
+
+export function TimelinePanel({
+  clips,
+  layers,
+  texts,
+  audioTracks,
+  markers,
+  trackControls,
+  currentTime,
+  totalDuration,
+  zoom,
+  selected,
+  onZoomChange,
+  onSeek,
+  onSelect,
+  onSplitAtPlayhead,
+  onTrimStartToPlayhead,
+  onTrimEndToPlayhead,
+  onAddMarker,
+  onDeleteMarker,
+  onDeleteSelected,
+  onMoveClipOrder,
+  onResizeClipDuration,
+  onUpdateLayerTiming,
+  onUpdateTextTiming,
+  onUpdateAudioTiming,
+  onToggleTrackControl,
+  onOpenTransitionsTab,
+  onOpenMediaForLayer,
+  onDropPayloadOnClip,
+  onDropPayloadOnLayerTrack,
+  onDropPayloadOnTrack,
+}: TimelinePanelProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rulerRef = useRef<HTMLDivElement | null>(null);
+  const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
+  const [dragHoverTransId, setDragHoverTransId] = useState<string | null>(null);
+  const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
+
+  const clipTimings = useMemo(() => computeClipTimings(clips), [clips]);
+  const timelineWidth = Math.max(760, Math.ceil((totalDuration + 4) * zoom));
+
+  const rulerTicks = useMemo(() => {
+    const step = zoom >= 90 ? 1 : zoom >= 50 ? 2 : 5;
+    const ticks: number[] = [];
+    for (let t = 0; t <= Math.ceil(totalDuration + 4); t += step) ticks.push(t);
+    return ticks;
+  }, [totalDuration, zoom]);
+
+  const scrubFromClientX = (clientX: number) => {
+    const el = rulerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const x = Math.max(0, clientX - rect.left);
+    onSeek(Math.min(totalDuration, x / zoom));
+  };
+
+  const handleRulerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    scrubFromClientX(e.clientX);
+  };
+
+  const handleRulerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.buttons !== 1) return;
+    scrubFromClientX(e.clientX);
+  };
+
+  const startClipResize = (e: React.PointerEvent, clip: TimelineClip) => {
+    e.stopPropagation();
+    if (trackControls.videoLocked) return;
+    const startX = e.clientX;
+    const initialDur = clip.duration;
+    const maxDur = clip.type === "video" ? Math.max(2, clip.sourceDuration) : 20;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      onResizeClipDuration(clip.id, Number(Math.max(0.5, Math.min(maxDur, initialDur + dx / zoom)).toFixed(2)));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startLayerDrag = (e: React.PointerEvent, item: LayerItem, mode: "move" | "resize-right") => {
+    e.stopPropagation();
+    onSelect({ kind: "layer", id: item.id });
+    if (trackControls.layersLocked || item.locked) return;
+    const startX = e.clientX;
+    const initStart = item.startTime;
+    const initDur = item.duration;
+
+    const onMove = (ev: PointerEvent) => {
+      const dt = (ev.clientX - startX) / zoom;
+      if (mode === "move") {
+        onUpdateLayerTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur);
+      } else {
+        onUpdateLayerTiming(item.id, initStart, Math.max(0.5, Number((initDur + dt).toFixed(2))));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startTextDrag = (e: React.PointerEvent, item: TextOverlay, mode: "move" | "resize-right") => {
+    e.stopPropagation();
+    onSelect({ kind: "text", id: item.id });
+    if (trackControls.textLocked) return;
+    const startX = e.clientX;
+    const initStart = item.startTime;
+    const initDur = item.duration;
+
+    const onMove = (ev: PointerEvent) => {
+      const dt = (ev.clientX - startX) / zoom;
+      if (mode === "move") {
+        onUpdateTextTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur);
+      } else {
+        onUpdateTextTiming(item.id, initStart, Math.max(0.5, Number((initDur + dt).toFixed(2))));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startAudioDrag = (e: React.PointerEvent, item: AudioTrackItem, mode: "move" | "resize-right") => {
+    e.stopPropagation();
+    onSelect({ kind: "audio", id: item.id });
+    if (trackControls.audioLocked) return;
+    const startX = e.clientX;
+    const initStart = item.startTime;
+    const initDur = item.duration;
+
+    const onMove = (ev: PointerEvent) => {
+      const dt = (ev.clientX - startX) / zoom;
+      if (mode === "move") {
+        onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur);
+      } else {
+        const nextDur = Math.max(0.8, Math.min(item.sourceDuration, initDur + dt));
+        onUpdateAudioTiming(item.id, initStart, Number(nextDur.toFixed(2)));
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const parseDragPayload = (e: React.DragEvent): DragPayload | null => {
+    const raw = e.dataTransfer.getData("application/x-drishya");
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as DragPayload;
+    } catch {
+      return null;
+    }
+  };
+
+  const selectedClipIndex =
+    selected?.kind === "clip" ? clips.findIndex((c) => c.id === selected.id) : -1;
+
+  return (
+    <section className="h-[268px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
+      {/* Desktop Editing Toolbar */}
+      <div className="h-9 shrink-0 px-3 border-b border-[#212531] flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            onClick={onSplitAtPlayhead}
+            title="Split clip at playhead (S)"
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>Split</span>
+          </button>
+
+          <button
+            onClick={onTrimStartToPlayhead}
+            title="Ripple trim clip start to playhead (Q)"
+            className="px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            Trim L <span className="text-[10px] text-[#6d748a] font-mono ml-0.5">Q</span>
+          </button>
+
+          <button
+            onClick={onTrimEndToPlayhead}
+            title="Ripple trim clip end to playhead (W)"
+            className="px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            Trim R <span className="text-[10px] text-[#6d748a] font-mono ml-0.5">W</span>
+          </button>
+
+          <span className="h-3.5 w-px bg-[#252936] mx-1" aria-hidden="true" />
+
+          <button
+            onClick={onAddMarker}
+            title="Add timeline marker at playhead (M)"
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#d4a24c] hover:text-[#f5c870] hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            <Flag className="w-3 h-3" />
+            <span>Marker</span>
+          </button>
+
+          <button
+            onClick={onOpenMediaForLayer}
+            title="Open Media tab to add overlay / PiP layer"
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#7dd3fc] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            <Layers className="w-3 h-3" />
+            <span>+ Layer</span>
+          </button>
+
+          <button
+            onClick={onOpenTransitionsTab}
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] whitespace-nowrap cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5 text-[#e85d35]" />
+            <span>Transitions</span>
+          </button>
+
+          {selectedClipIndex >= 0 && (
+            <>
+              <button
+                onClick={() => onMoveClipOrder(clips[selectedClipIndex].id, -1)}
+                disabled={selectedClipIndex === 0}
+                title="Move clip left"
+                className="p-1 rounded text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] disabled:opacity-30 cursor-pointer"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => onMoveClipOrder(clips[selectedClipIndex].id, 1)}
+                disabled={selectedClipIndex === clips.length - 1}
+                title="Move clip right"
+                className="p-1 rounded text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] disabled:opacity-30 cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+
+          <button
+            onClick={onDeleteSelected}
+            disabled={!selected}
+            title="Delete selected (Del)"
+            className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-red-400 hover:bg-[#1e222e] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Delete</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => onZoomChange(Math.max(20, zoom - 12))}
+            className="p-1 text-[#9096a8] hover:text-white cursor-pointer"
+            title="Zoom out timeline (-)"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <input
+            type="range"
+            min={20}
+            max={220}
+            value={zoom}
+            onChange={(e) => onZoomChange(parseInt(e.target.value, 10))}
+            className="studio-slider w-20 sm:w-24"
+          />
+          <button
+            onClick={() => onZoomChange(Math.min(220, zoom + 12))}
+            className="p-1 text-[#9096a8] hover:text-white cursor-pointer"
+            title="Zoom in timeline (+)"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono text-[10px] text-[#8a91a6] min-w-[34px] text-right">
+            {Math.round((zoom / 64) * 100)}%
+          </span>
+        </div>
+      </div>
+
+      {/* Tracks Layout */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        {/* Track Header Column with Eye/Lock/Mute Controls */}
+        <div className="w-[106px] shrink-0 bg-[#0e1015] border-r border-[#212531] flex flex-col">
+          <div className="h-6 border-b border-[#212531] px-2 flex items-center text-[10px] font-mono text-[#6d748a]">
+            Tracks
+          </div>
+
+          {/* Text Track Header (ABOVE Layer & Video) */}
+          <div className="h-[38px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+            <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#fae1b2]">
+              <Type className="w-3.5 h-3.5 text-[#d4a24c] shrink-0" />
+              <span className="truncate">Text</span>
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={() => onToggleTrackControl("textHidden")}
+                title={trackControls.textHidden ? "Show text" : "Hide text"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.textHidden ? "text-[#e85d35]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.textHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={() => onToggleTrackControl("textLocked")}
+                title={trackControls.textLocked ? "Unlock text" : "Lock text"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.textLocked ? "text-[#d4a24c]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.textLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Overlay / PiP Layers Track Header */}
+          <div className="h-[42px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+            <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#bae6fd]">
+              <Layers className="w-3.5 h-3.5 text-[#38bdf8] shrink-0" />
+              <span className="truncate">Layer</span>
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={() => onToggleTrackControl("layersHidden")}
+                title={trackControls.layersHidden ? "Show layers" : "Hide layers"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.layersHidden ? "text-[#e85d35]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.layersHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={() => onToggleTrackControl("layersLocked")}
+                title={trackControls.layersLocked ? "Unlock layers" : "Lock layers"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.layersLocked ? "text-[#d4a24c]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.layersLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Video Track Header */}
+          <div className="h-[60px] px-2 flex items-center justify-between gap-1 border-b border-[#1c202a]">
+            <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#c0c5d4]">
+              <Video className="w-3.5 h-3.5 text-[#e85d35] shrink-0" />
+              <span className="truncate">Video</span>
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={() => onToggleTrackControl("videoHidden")}
+                title={trackControls.videoHidden ? "Show video" : "Hide video"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.videoHidden ? "text-[#e85d35]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.videoHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={() => onToggleTrackControl("videoLocked")}
+                title={trackControls.videoLocked ? "Unlock video" : "Lock video"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.videoLocked ? "text-[#d4a24c]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.videoLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+            </div>
+          </div>
+
+          {/* Audio Track Header */}
+          <div className="h-[44px] px-2 flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#c0c5d4]">
+              <Music className="w-3.5 h-3.5 text-[#2d9b8f] shrink-0" />
+              <span className="truncate">Audio</span>
+            </div>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                onClick={() => onToggleTrackControl("audioMuted")}
+                title={trackControls.audioMuted ? "Unmute audio track" : "Mute audio track"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.audioMuted ? "text-[#e85d35]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.audioMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
+              </button>
+              <button
+                onClick={() => onToggleTrackControl("audioLocked")}
+                title={trackControls.audioLocked ? "Unlock audio" : "Lock audio"}
+                className={`p-0.5 rounded cursor-pointer ${trackControls.audioLocked ? "text-[#d4a24c]" : "text-[#6d748a] hover:text-white"}`}
+              >
+                {trackControls.audioLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Scrollable Track Lanes */}
+        <div
+          ref={scrollRef}
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes("application/x-drishya")) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragHoverClipId(null);
+            setDragHoverTransId(null);
+            setDragHoverLayerTrack(false);
+            const payload = parseDragPayload(e);
+            if (payload) onDropPayloadOnTrack(payload);
+          }}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault();
+              const delta = e.deltaY < 0 ? 12 : -12;
+              onZoomChange(Math.max(20, Math.min(220, zoom + delta)));
+            }
+          }}
+          className="flex-1 overflow-x-auto overflow-y-hidden relative bg-[#0c0e13]"
+        >
+          <div style={{ width: timelineWidth }} className="relative h-full">
+            {/* Time Ruler + Markers */}
+            <div
+              ref={rulerRef}
+              onPointerDown={handleRulerPointerDown}
+              onPointerMove={handleRulerPointerMove}
+              className="h-6 border-b border-[#212531] relative cursor-ew-resize bg-[#111319]"
+            >
+              {rulerTicks.map((t) => (
+                <div
+                  key={t}
+                  style={{ left: t * zoom }}
+                  className="absolute top-0 bottom-0 flex flex-col justify-between pointer-events-none"
+                >
+                  <span className="text-[10px] font-mono text-[#767d93] pl-1 leading-none pt-1">
+                    {formatShortTime(t)}
+                  </span>
+                  <div className="w-px h-1.5 bg-[#2f3547]" />
+                </div>
+              ))}
+
+              {/* Timeline Markers */}
+              {markers.map((marker) => (
+                <div
+                  key={marker.id}
+                  style={{ left: marker.time * zoom }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSeek(marker.time);
+                  }}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteMarker(marker.id);
+                  }}
+                  title={`${marker.label} (${formatShortTime(marker.time)}) — double-click to remove`}
+                  className="group absolute top-0.5 -translate-x-1/2 z-20 cursor-pointer flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#d4a24c]/25 border border-[#d4a24c]/80 hover:bg-[#d4a24c]/45"
+                >
+                  <Flag className="w-2.5 h-2.5 text-[#f3c46b] fill-[#f3c46b]" />
+                  <span className="text-[9px] font-medium text-[#fae1b2] whitespace-nowrap max-w-[64px] truncate">
+                    {marker.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Text Track (ABOVE Layer & Video tracks to match canvas Z-order) */}
+            <div
+              className={`h-[38px] border-b border-[#1c202a] relative ${
+                trackControls.textHidden ? "opacity-45" : ""
+              }`}
+            >
+              {texts.map((item) => {
+                const left = item.startTime * zoom;
+                const width = Math.max(32, item.duration * zoom);
+                const isSelected = selected?.kind === "text" && selected.id === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    onPointerDown={(e) => startTextDrag(e, item, "move")}
+                    style={{ left, width }}
+                    className={`absolute top-1 bottom-1 rounded bg-[#d4a24c]/22 border px-2 flex items-center cursor-grab active:cursor-grabbing overflow-hidden ${
+                      isSelected ? "border-[#f3c46b] ring-1 ring-[#f3c46b] z-10" : "border-[#d4a24c]/55 hover:border-[#d4a24c]"
+                    }`}
+                  >
+                    <span className="text-[11px] font-medium text-[#fae1b2] truncate pointer-events-none">
+                      {item.text}
+                    </span>
+                    <div
+                      onPointerDown={(e) => startTextDrag(e, item, "resize-right")}
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#d4a24c]"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Overlay / PiP Layers Track */}
+            <div
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("application/x-drishya")) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!dragHoverLayerTrack) setDragHoverLayerTrack(true);
+                }
+              }}
+              onDragLeave={() => setDragHoverLayerTrack(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setDragHoverLayerTrack(false);
+                const payload = parseDragPayload(e);
+                if (!payload) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                const dropTime = Math.max(0, (e.clientX - rect.left) / zoom);
+                onDropPayloadOnLayerTrack(payload, Number(dropTime.toFixed(2)));
+              }}
+              className={`h-[42px] border-b border-[#1c202a] relative transition-colors ${
+                dragHoverLayerTrack ? "bg-[#38bdf8]/12" : ""
+              } ${trackControls.layersHidden ? "opacity-45" : ""}`}
+            >
+              {layers.length === 0 && (
+                <div className="h-full flex items-center px-3 text-[10px] text-[#4b5369] pointer-events-none">
+                  Drag image or video here to add a PiP overlay layer
+                </div>
+              )}
+
+              {layers.map((layer) => {
+                const left = layer.startTime * zoom;
+                const width = Math.max(38, layer.duration * zoom);
+                const isSelected = selected?.kind === "layer" && selected.id === layer.id;
+                return (
+                  <div
+                    key={layer.id}
+                    onPointerDown={(e) => startLayerDrag(e, layer, "move")}
+                    style={{ left, width }}
+                    className={`absolute top-1 bottom-1 rounded overflow-hidden flex items-center cursor-grab active:cursor-grabbing border ${
+                      isSelected
+                        ? "border-[#7dd3fc] ring-1 ring-[#38bdf8] bg-[#38bdf8]/30 z-10"
+                        : "border-[#38bdf8]/55 bg-[#38bdf8]/18 hover:border-[#7dd3fc]"
+                    } ${!layer.visible ? "opacity-45" : ""}`}
+                  >
+                    {layer.type === "video" ? (
+                      <video
+                        src={layer.url}
+                        muted
+                        className="w-7 h-full object-cover opacity-85 shrink-0 pointer-events-none"
+                      />
+                    ) : (
+                      <img
+                        src={layer.url}
+                        alt={layer.name}
+                        referrerPolicy="no-referrer"
+                        className="w-7 h-full object-cover opacity-85 shrink-0 pointer-events-none"
+                      />
+                    )}
+                    <span className="text-[10px] font-medium text-[#e0f2fe] px-1.5 truncate pointer-events-none">
+                      {layer.name}
+                    </span>
+                    <div
+                      onPointerDown={(e) => startLayerDrag(e, layer, "resize-right")}
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#38bdf8]"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Video / Image Clips Track */}
+            <div
+              className={`h-[60px] border-b border-[#1c202a] relative ${
+                trackControls.videoHidden ? "opacity-45" : ""
+              }`}
+            >
+              {clipTimings.map((timing) => {
+                const { clip, startTime, index } = timing;
+                const left = startTime * zoom;
+                const width = Math.max(40, clip.duration * zoom);
+                const isSelected = selected?.kind === "clip" && selected.id === clip.id;
+                const isDropTarget = dragHoverClipId === clip.id;
+                const hasNext = index < clipTimings.length - 1;
+                const isTransSelected = selected?.kind === "transition" && selected.clipId === clip.id;
+                const isTransDrop = dragHoverTransId === clip.id;
+                const transLabel = TRANSITION_PRESETS.find((p) => p.id === clip.transitionOut.type)?.label || "";
+                const fxCount = clip.effects?.length || 0;
+
+                return (
+                  <React.Fragment key={clip.id}>
+                    <div
+                      onClick={() => onSelect({ kind: "clip", id: clip.id })}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes("application/x-drishya")) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          if (dragHoverClipId !== clip.id) setDragHoverClipId(clip.id);
+                        }
+                      }}
+                      onDragLeave={() => setDragHoverClipId((cur) => (cur === clip.id ? null : cur))}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDragHoverClipId(null);
+                        const payload = parseDragPayload(e);
+                        if (payload) onDropPayloadOnClip(clip.id, payload);
+                      }}
+                      style={{ left, width }}
+                      className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden cursor-pointer transition-all group ${
+                        isDropTarget
+                          ? "ring-2 ring-[#2d9b8f] z-20 brightness-125"
+                          : isSelected
+                          ? "ring-2 ring-[#e85d35] z-10"
+                          : "ring-1 ring-[#303647] hover:ring-[#565f7a]"
+                      }`}
+                    >
+                      {clip.type === "video" ? (
+                        <video src={clip.url} muted className="w-full h-full object-cover opacity-80 pointer-events-none" />
+                      ) : (
+                        <img src={clip.url} alt={clip.name} referrerPolicy="no-referrer" className="w-full h-full object-cover opacity-80 pointer-events-none" />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/35 pointer-events-none" />
+
+                      <div className="absolute top-1 left-1.5 flex items-center gap-1 pointer-events-none">
+                        {fxCount > 0 && (
+                          <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded bg-black/70 text-[9px] font-mono text-[#ffab91]">
+                            <Sparkles className="w-2.5 h-2.5" />
+                            {fxCount}
+                          </span>
+                        )}
+                        {clip.bgRemoval?.enabled && (
+                          <span className="px-1 py-0.2 rounded bg-[#2d9b8f]/85 text-[9px] font-semibold text-white">
+                            BG
+                          </span>
+                        )}
+                        {clip.speed !== 1 && (
+                          <span className="px-1 py-0.2 rounded bg-black/70 text-[9px] font-mono text-[#d4a24c]">
+                            {clip.speed}x
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="absolute bottom-1 left-2 right-4 flex items-center justify-between text-[10px] text-white font-medium pointer-events-none">
+                        <span className="truncate">{clip.name}</span>
+                        <span className="font-mono text-white/80 ml-1 shrink-0">{clip.duration.toFixed(1)}s</span>
+                      </div>
+
+                      {isDropTarget && (
+                        <div className="absolute inset-0 bg-[#2d9b8f]/25 flex items-center justify-center pointer-events-none">
+                          <span className="text-[10px] font-semibold text-white bg-black/75 px-2 py-0.5 rounded">
+                            Drop to Apply
+                          </span>
+                        </div>
+                      )}
+
+                      <div
+                        onPointerDown={(e) => startClipResize(e, clip)}
+                        title="Drag to resize duration"
+                        className="absolute right-0 top-0 bottom-0 w-2.5 cursor-col-resize bg-black/25 hover:bg-[#e85d35]/80 transition-colors"
+                      />
+                    </div>
+
+                    {hasNext && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelect({ kind: "transition", clipId: clip.id });
+                        }}
+                        onDragOver={(e) => {
+                          if (e.dataTransfer.types.includes("application/x-drishya")) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragHoverTransId(clip.id);
+                          }
+                        }}
+                        onDragLeave={() => setDragHoverTransId((cur) => (cur === clip.id ? null : cur))}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDragHoverTransId(null);
+                          const payload = parseDragPayload(e);
+                          if (payload) onDropPayloadOnClip(clip.id, payload);
+                        }}
+                        title={`Transition: ${transLabel} (${clip.transitionOut.duration.toFixed(1)}s)`}
+                        style={{
+                          left: timing.endTime * zoom - (timing.transitionOutDuration * zoom) / 2 - 11,
+                        }}
+                        className={`absolute top-1/2 -translate-y-1/2 z-20 w-[22px] h-[22px] rounded-full flex items-center justify-center border transition-transform hover:scale-110 cursor-pointer ${
+                          isTransDrop || isTransSelected
+                            ? "bg-[#e85d35] border-white text-white scale-115"
+                            : clip.transitionOut.type !== "none"
+                            ? "bg-[#191d28] border-[#e85d35] text-[#ff8663]"
+                            : "bg-[#181b23] border-[#454d66] text-[#9096a8]"
+                        }`}
+                      >
+                        <ArrowLeftRight className="w-3 h-3" />
+                      </button>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {/* Audio Track (with live volume-scaled waveforms & fade-in/out ramps) */}
+            <div
+              className={`h-[44px] relative ${trackControls.audioMuted ? "opacity-45" : ""}`}
+            >
+              {audioTracks.map((track) => {
+                const left = track.startTime * zoom;
+                const width = Math.max(36, track.duration * zoom);
+                const isSelected = selected?.kind === "audio" && selected.id === track.id;
+                const volScale = Math.max(0.08, Math.min(1.15, (track.volume ?? 100) / 100));
+                const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
+                const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
+                return (
+                  <div
+                    key={track.id}
+                    onPointerDown={(e) => startAudioDrag(e, track, "move")}
+                    style={{ left, width }}
+                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#2d9b8f]/20 border px-2 flex items-center cursor-grab active:cursor-grabbing overflow-hidden ${
+                      isSelected ? "border-[#4ad3c4] ring-1 ring-[#4ad3c4] z-10" : "border-[#2d9b8f]/55 hover:border-[#2d9b8f]"
+                    } ${track.muted ? "opacity-40" : ""}`}
+                  >
+                    {/* Volume-scaled Waveform */}
+                    <div className="absolute inset-0 flex items-center gap-[2px] px-1 opacity-55 pointer-events-none">
+                      {(track.waveform || []).map((v, i) => (
+                        <div
+                          key={i}
+                          className={`flex-1 rounded-full ${track.volume > 100 ? "bg-[#f59e0b]" : "bg-[#4ad3c4]"}`}
+                          style={{ height: `${Math.min(96, Math.max(8, Math.round(v * 76 * volScale)))}%` }}
+                        />
+                      ))}
+                    </div>
+
+                    {/* Fade In / Fade Out transition overlays */}
+                    {fiPct > 1 && (
+                      <div
+                        className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-black/75 to-transparent"
+                        style={{ width: `${fiPct}%` }}
+                      />
+                    )}
+                    {foPct > 1 && (
+                      <div
+                        className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-black/75 to-transparent"
+                        style={{ width: `${foPct}%` }}
+                      />
+                    )}
+
+                    <div className="relative z-10 flex items-center justify-between w-full gap-1.5 pointer-events-none">
+                      <span className="text-[10px] font-medium text-[#b9f3ec] truncate">
+                        {track.name}
+                      </span>
+                      <span className="text-[9px] font-mono text-[#7dd3c8] shrink-0">
+                        {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
+                        {track.volume}%
+                      </span>
+                    </div>
+                    <div
+                      onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#4ad3c4]"
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Playhead */}
+            <div
+              style={{ left: currentTime * zoom }}
+              className="absolute top-0 bottom-0 w-[2px] bg-[#e85d35] pointer-events-none z-30"
+            >
+              <div className="w-3 h-3 -ml-[5px] bg-[#e85d35] rounded-b-sm" />
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

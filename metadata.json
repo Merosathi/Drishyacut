@@ -1,0 +1,6 @@
+{
+  "name": "दृश्य कट (DrishyaCut)",
+  "description": "नेपाली टेक्स्ट टेम्प्लेट, ट्रान्जिसन इफेक्ट, तस्बिर टेम्प्लेट, नेपाली अडिओबाट सिधै टेक्स्ट (Speech-to-Text), र भिडिओ एक्सपोर्ट सुविधा भएको आधुनिक भिडिओ एडिटिङ स्टुडियो।",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
