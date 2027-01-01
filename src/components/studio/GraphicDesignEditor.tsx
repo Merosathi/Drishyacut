@@ -112,6 +112,8 @@ export function GraphicDesignEditor({
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const replaceImgRef = useRef<HTMLInputElement | null>(null);
+  const transparentBgRef = useRef(transparentBg);
+  transparentBgRef.current = transparentBg;
 
   const selected = design.layers.find((l) => l.id === selectedId) || null;
 
@@ -158,7 +160,7 @@ export function GraphicDesignEditor({
         if (!img) {
           img = new Image();
           img.onload = () => {
-            if (canvasRef.current) renderDesign(canvasRef.current, true, transparentBg);
+            if (canvasRef.current) renderDesign(canvasRef.current, true, transparentBgRef.current);
           };
           img.src = layer.src;
           imgCacheRef.current.set(layer.src, img);
@@ -274,7 +276,8 @@ export function GraphicDesignEditor({
     if (canvasRef.current) {
       renderDesign(canvasRef.current, true, transparentBg);
     }
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [design, selectedId, showGrid, transparentBg]);
 
   const updateLayer = (id: string, patch: Partial<DesignLayer>) => {
     setDesign((d) => ({

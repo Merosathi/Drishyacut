@@ -138,6 +138,73 @@ export async function extractAudioWaveform(blobOrUrl: string | Blob, bars = 240)
   }
 }
 
+export async function extractAudioMetaStereo(
+  blobOrUrl: string | Blob,
+  bars = 240
+): Promise<{ waveform: number[]; waveformR: number[]; duration: number }> {
+  let ctx: AudioContext | null = null;
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      const fallback = generateDeterministicWaveform(typeof blobOrUrl === "string" ? blobOrUrl : "audio", bars);
+      return { waveform: fallback, waveformR: fallback.slice(), duration: 0 };
+    }
+
+    const arrayBuffer =
+      typeof blobOrUrl === "string"
+        ? await (await fetch(blobOrUrl)).arrayBuffer()
+        : await blobOrUrl.arrayBuffer();
+
+    ctx = new AudioCtx();
+    const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const computeChannelPeaks = (channelData: Float32Array): number[] => {
+      const blockSize = Math.max(1, Math.floor(channelData.length / bars));
+      const peaks: number[] = [];
+      for (let i = 0; i < bars; i++) {
+        let sumSq = 0;
+        let peak = 0;
+        let count = 0;
+        const start = i * blockSize;
+        const stride = Math.max(1, Math.floor(blockSize / 160));
+        for (let j = 0; j < blockSize && start + j < channelData.length; j += stride) {
+          const v = Math.abs(channelData[start + j]);
+          if (v > peak) peak = v;
+          sumSq += v * v;
+          count++;
+        }
+        const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+        // Blend RMS and peak for a smooth, musical silhouette
+        peaks.push(rms * 0.65 + peak * 0.35);
+      }
+      const maxPeak = Math.max(...peaks, 0.0001);
+      // Light 3-tap smoothing so waveforms look silky rather than jagged
+      const norm = peaks.map((p) => Math.max(0.04, Math.min(1, p / maxPeak)));
+      return norm.map((v, i) => {
+        const prev = norm[Math.max(0, i - 1)];
+        const next = norm[Math.min(norm.length - 1, i + 1)];
+        return prev * 0.2 + v * 0.6 + next * 0.2;
+      });
+    };
+
+    const left = computeChannelPeaks(audioBuffer.getChannelData(0));
+    const right =
+      audioBuffer.numberOfChannels > 1
+        ? computeChannelPeaks(audioBuffer.getChannelData(1))
+        : left.slice();
+
+    return {
+      waveform: left,
+      waveformR: right,
+      duration: Number.isFinite(audioBuffer.duration) ? audioBuffer.duration : 0,
+    };
+  } catch {
+    const fallback = generateDeterministicWaveform(typeof blobOrUrl === "string" ? blobOrUrl : "fallback", bars);
+    return { waveform: fallback, waveformR: fallback.slice(), duration: 0 };
+  } finally {
+    if (ctx) ctx.close().catch(() => undefined);
+  }
+}
+
 export async function extractVideoAudioInfo(
   blobOrUrl: string | Blob,
   bars = 240
@@ -162,17 +229,27 @@ export async function extractVideoAudioInfo(
       const blockSize = Math.max(1, Math.floor(channelData.length / bars));
       const peaks: number[] = [];
       for (let i = 0; i < bars; i++) {
+        let sumSq = 0;
         let peak = 0;
+        let count = 0;
         const start = i * blockSize;
         const stride = Math.max(1, Math.floor(blockSize / 160));
         for (let j = 0; j < blockSize && start + j < channelData.length; j += stride) {
           const v = Math.abs(channelData[start + j]);
           if (v > peak) peak = v;
+          sumSq += v * v;
+          count++;
         }
-        peaks.push(peak);
+        const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+        peaks.push(rms * 0.65 + peak * 0.35);
       }
       const maxPeak = Math.max(...peaks, 0.0001);
-      return peaks.map((p) => Math.max(0.03, Math.min(1, p / maxPeak)));
+      const norm = peaks.map((p) => Math.max(0.04, Math.min(1, p / maxPeak)));
+      return norm.map((v, i) => {
+        const prev = norm[Math.max(0, i - 1)];
+        const next = norm[Math.min(norm.length - 1, i + 1)];
+        return prev * 0.2 + v * 0.6 + next * 0.2;
+      });
     };
 
     const left = computeChannelPeaks(audioBuffer.getChannelData(0));

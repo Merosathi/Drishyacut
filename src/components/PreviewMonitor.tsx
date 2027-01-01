@@ -162,7 +162,13 @@ export function PreviewMonitor({
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
-      setStageSize({ w: Math.max(120, rect.width), h: Math.max(120, rect.height) });
+      const nextW = Math.max(120, Math.round(rect.width));
+      const nextH = Math.max(120, Math.round(rect.height));
+      setStageSize((prev) =>
+        Math.abs(prev.w - nextW) < 1 && Math.abs(prev.h - nextH) < 1
+          ? prev
+          : { w: nextW, h: nextH }
+      );
     };
     update();
     const ro = new ResizeObserver(update);
@@ -232,10 +238,44 @@ export function PreviewMonitor({
     });
     textBoundsRef.current = result.textBounds;
     layerBoundsRef.current = result.layerBounds;
-    setActiveClipBounds(result.activeClipBounds);
-    setActiveLayerBox(
-      selectedLayerId ? result.layerBounds.find((b) => b.id === selectedLayerId) || null : null
-    );
+
+    const nextClipBounds = result.activeClipBounds;
+    setActiveClipBounds((prev) => {
+      if (!prev && !nextClipBounds) return prev;
+      if (
+        prev &&
+        nextClipBounds &&
+        prev.id === nextClipBounds.id &&
+        Math.abs(prev.cx - nextClipBounds.cx) < 0.01 &&
+        Math.abs(prev.cy - nextClipBounds.cy) < 0.01 &&
+        Math.abs(prev.w - nextClipBounds.w) < 0.01 &&
+        Math.abs(prev.h - nextClipBounds.h) < 0.01 &&
+        Math.abs(prev.scale - nextClipBounds.scale) < 0.001 &&
+        Math.abs(prev.rotation - nextClipBounds.rotation) < 0.01
+      ) {
+        return prev;
+      }
+      return nextClipBounds;
+    });
+
+    const nextLayerBox = selectedLayerId
+      ? result.layerBounds.find((b) => b.id === selectedLayerId) || null
+      : null;
+    setActiveLayerBox((prev) => {
+      if (!prev && !nextLayerBox) return prev;
+      if (
+        prev &&
+        nextLayerBox &&
+        prev.id === nextLayerBox.id &&
+        Math.abs(prev.x - nextLayerBox.x) < 0.01 &&
+        Math.abs(prev.y - nextLayerBox.y) < 0.01 &&
+        Math.abs(prev.w - nextLayerBox.w) < 0.01 &&
+        Math.abs(prev.h - nextLayerBox.h) < 0.01
+      ) {
+        return prev;
+      }
+      return nextLayerBox;
+    });
   }, [
     clips,
     layers,

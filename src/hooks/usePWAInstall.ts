@@ -6,7 +6,12 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export function usePWAInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(() => {
+    if (typeof window !== "undefined" && window.__drishyaInstallPrompt) {
+      return window.__drishyaInstallPrompt as BeforeInstallPromptEvent;
+    }
+    return null;
+  });
   const [isInstalled, setIsInstalled] = useState(false);
   const [isIOS, setIsIOS] = useState(false);
   const [isAndroid, setIsAndroid] = useState(false);
@@ -28,35 +33,60 @@ export function usePWAInstall() {
       setIsInIframe(true);
     }
 
+    // Check if prompt was captured before React mounted
+    if (window.__drishyaInstallPrompt) {
+      setDeferredPrompt(window.__drishyaInstallPrompt as BeforeInstallPromptEvent);
+    }
+
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
+      window.__drishyaInstallPrompt = e;
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
 
+    const handleInstallReady = () => {
+      if (window.__drishyaInstallPrompt) {
+        setDeferredPrompt(window.__drishyaInstallPrompt as BeforeInstallPromptEvent);
+      }
+    };
+
     const handleAppInstalled = () => {
+      window.__drishyaInstallPrompt = null;
       setIsInstalled(true);
       setDeferredPrompt(null);
     };
 
     window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("drishya:install-ready", handleInstallReady);
     window.addEventListener("appinstalled", handleAppInstalled);
 
     return () => {
       window.removeEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+      window.removeEventListener("drishya:install-ready", handleInstallReady);
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
 
   const install = async (): Promise<boolean> => {
-    if (!deferredPrompt) return false;
-    await deferredPrompt.prompt();
-    const { outcome } = await deferredPrompt.userChoice;
-    if (outcome === "accepted") {
-      setIsInstalled(true);
-      setDeferredPrompt(null);
-      return true;
+    const promptEvt =
+      deferredPrompt ||
+      (typeof window !== "undefined"
+        ? (window.__drishyaInstallPrompt as BeforeInstallPromptEvent | null)
+        : null);
+    if (!promptEvt) return false;
+    try {
+      await promptEvt.prompt();
+      const { outcome } = await promptEvt.userChoice;
+      if (outcome === "accepted") {
+        window.__drishyaInstallPrompt = null;
+        setIsInstalled(true);
+        setDeferredPrompt(null);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
     }
-    return false;
   };
 
   return {

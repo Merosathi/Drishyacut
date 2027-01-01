@@ -424,8 +424,25 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
-    app.get("*", (_req: Request, res: Response) => {
+    app.use(
+      express.static(distPath, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith(".webmanifest")) {
+            res.setHeader("Content-Type", "application/manifest+json");
+            res.setHeader("Cache-Control", "no-cache");
+          } else if (filePath.endsWith("sw.js")) {
+            res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+            res.setHeader("Service-Worker-Allowed", "/");
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          }
+        },
+      })
+    );
+    app.get("*", (req: Request, res: Response) => {
+      if (/\.(js|css|map|png|jpg|jpeg|svg|ico|webp|webmanifest|woff2?|mp4|wav|mp3)$/i.test(req.path)) {
+        res.status(404).end();
+        return;
+      }
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

@@ -32,7 +32,7 @@ import {
 import {
   computeClipTimings,
   computeTotalDuration,
-  extractAudioWaveform,
+  extractAudioMetaStereo,
   extractVideoAudioInfo,
   uid,
 } from "./utils/time";
@@ -187,6 +187,7 @@ export default function App() {
   const audioEngineRef = useRef<LiveAudioEngine | null>(null);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const bumpRafRef = useRef<number | null>(null);
 
   if (!audioEngineRef.current && typeof window !== "undefined") {
     audioEngineRef.current = new LiveAudioEngine();
@@ -194,6 +195,10 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      if (bumpRafRef.current !== null) {
+        cancelAnimationFrame(bumpRafRef.current);
+        bumpRafRef.current = null;
+      }
       audioEngineRef.current?.disposeAll();
     };
   }, []);
@@ -303,7 +308,11 @@ export default function App() {
   }, [syncHistoryMeta, showToast]);
 
   const bumpRender = useCallback(() => {
-    setRenderVersion((v) => v + 1);
+    if (bumpRafRef.current !== null) return;
+    bumpRafRef.current = requestAnimationFrame(() => {
+      bumpRafRef.current = null;
+      setRenderVersion((v) => v + 1);
+    });
   }, []);
 
   const syncMediaElements = useCallback(
@@ -341,8 +350,8 @@ export default function App() {
               ? Math.max(0, Math.min(vid.duration - 0.01, targetVidTime))
               : Math.max(0, targetVidTime);
             const drift = Math.abs(vid.currentTime - clampedTarget);
-            const threshold = playing ? 0.45 : 0.04;
-            if (drift > threshold && (!playing || !vid.seeking)) {
+            const threshold = playing ? 0.45 : 0.05;
+            if (drift > threshold && !vid.seeking) {
               try {
                 vid.currentTime = clampedTarget;
               } catch {
@@ -370,8 +379,8 @@ export default function App() {
               ? Math.max(0, Math.min(vid.duration - 0.01, targetVidTime))
               : Math.max(0, targetVidTime);
             const drift = Math.abs(vid.currentTime - clampedTarget);
-            const threshold = playing ? 0.45 : 0.04;
-            if (drift > threshold && (!playing || !vid.seeking)) {
+            const threshold = playing ? 0.45 : 0.05;
+            if (drift > threshold && !vid.seeking) {
               try {
                 vid.currentTime = clampedTarget;
               } catch {
@@ -398,7 +407,7 @@ export default function App() {
 
   useEffect(() => {
     if (!isPlaying) syncMediaElements(currentTime, false);
-  }, [currentTime, isPlaying, isMuted, renderVersion, syncMediaElements]);
+  }, [currentTime, isPlaying, isMuted, syncMediaElements]);
 
   const playStartWallRef = useRef(0);
   const playStartTimeRef = useRef(0);
@@ -483,19 +492,53 @@ export default function App() {
     showToast(`Custom canvas set to ${width}×${height}`);
   };
 
-  const handleUploadMediaFiles = async (files: FileList) => {
+  const handleUploadMediaFiles = async (files: FileList, options?: { autoAddAudio?: boolean }) => {
     const newAssets: MediaAsset[] = [];
+    const newAudioAssets: MediaAsset[] = [];
 
     for (const file of Array.from(files)) {
       const url = URL.createObjectURL(file);
-      const name = file.name.replace(/\.[^.]+$/, "");
+      const name = file.name.replace(/\.[^.]+$/, "") || file.name;
 
       const lowerName = file.name.toLowerCase();
-      const isImage = file.type.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp|avif)$/i.test(lowerName);
-      const isVideo = file.type.startsWith("video/") || /\.(mp4|webm|mov|m4v|mkv|ogv)$/i.test(lowerName);
-      const isAudio = file.type.startsWith("audio/") || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(lowerName);
+      const isImage =
+        file.type.startsWith("image/") ||
+        /\.(jpg|jpeg|png|webp|gif|bmp|avif)$/i.test(lowerName);
+      const isVideo =
+        file.type.startsWith("video/") ||
+        /\.(mp4|webm|mov|m4v|mkv|ogv)$/i.test(lowerName);
+      const isAudio =
+        file.type.startsWith("audio/") ||
+        /\.(mp3|wav|m4a|aac|ogg|oga|flac|opus|weba|wma|aiff|aif|mpga|amr|m4b|caf)$/i.test(lowerName);
 
-      if (isImage) {
+      if (isAudio && !isVideo) {
+        const meta = await extractAudioMetaStereo(file, 240);
+        let dur = meta.duration;
+        if (!Number.isFinite(dur) || dur <= 0.05) {
+          dur = await new Promise<number>((resolve) => {
+            const a = document.createElement("audio");
+            a.preload = "metadata";
+            a.onloadedmetadata = () =>
+              resolve(Number.isFinite(a.duration) && a.duration > 0 ? a.duration : 8);
+            a.onerror = () => resolve(8);
+            a.src = url;
+            setTimeout(() => resolve(8), 3000);
+          });
+        }
+        const safeDur = Math.max(0.5, Number(dur.toFixed(2)));
+        const asset: MediaAsset = {
+          id: uid("aud"),
+          name,
+          type: "audio",
+          url,
+          duration: safeDur,
+          mimeType: file.type || (lowerName.endsWith(".wav") ? "audio/wav" : lowerName.endsWith(".m4a") ? "audio/mp4" : "audio/mpeg"),
+          waveform: meta.waveform,
+          waveformR: meta.waveformR,
+        };
+        newAssets.push(asset);
+        newAudioAssets.push(asset);
+      } else if (isImage) {
         newAssets.push({
           id: uid("img"),
           name,
@@ -522,34 +565,55 @@ export default function App() {
           duration: Math.max(1.5, Number(dur.toFixed(2))),
           mimeType: file.type || "video/mp4",
         });
-      } else if (isAudio) {
-        const dur = await new Promise<number>((resolve) => {
-          const a = document.createElement("audio");
-          a.preload = "metadata";
-          a.onloadedmetadata = () => resolve(Number.isFinite(a.duration) ? a.duration : 8);
-          a.onerror = () => resolve(8);
-          a.src = url;
-          setTimeout(() => resolve(8), 3000);
-        });
-        const waveform = await extractAudioWaveform(file, 240);
-        newAssets.push({
-          id: uid("aud"),
-          name,
-          type: "audio",
-          url,
-          duration: Math.max(1.5, Number(dur.toFixed(2))),
-          mimeType: file.type || "audio/mpeg",
-          waveform,
-        });
       }
     }
 
     if (newAssets.length > 0) {
+      const shouldAddAudioToTrack =
+        options?.autoAddAudio !== false && newAudioAssets.length > 0;
+      const newTracks: AudioTrackItem[] = shouldAddAudioToTrack
+        ? newAudioAssets.map((asset, idx) => ({
+            id: uid("track"),
+            assetId: asset.id,
+            name: asset.name,
+            url: asset.url,
+            startTime: Number((currentTime + idx * 0.2).toFixed(2)),
+            duration: asset.duration,
+            trimStart: 0,
+            sourceDuration: asset.duration,
+            volume: 100,
+            muted: false,
+            speed: 1,
+            fadeIn: 0,
+            fadeOut: 0,
+            fadeCurve: "smooth",
+            effect: "none",
+            effectIntensity: 65,
+            waveform: asset.waveform || [],
+            waveformR: asset.waveformR,
+          }))
+        : [];
+
       commitProject((prev) => ({
         ...prev,
         mediaLibrary: [...newAssets, ...prev.mediaLibrary],
+        audioTracks: newTracks.length > 0 ? [...prev.audioTracks, ...newTracks] : prev.audioTracks,
       }));
-      showToast(`Added ${newAssets.length} file${newAssets.length > 1 ? "s" : ""} to library`);
+
+      if (newTracks.length > 0) {
+        audioEngineRef.current?.unlock();
+        setSelected({ kind: "audio", id: newTracks[0].id });
+        if (newAudioAssets.length === newAssets.length) {
+          setActiveTab("audio");
+        }
+        showToast(
+          `Imported ${newAudioAssets.length} audio file${newAudioAssets.length > 1 ? "s" : ""} to timeline`
+        );
+      } else {
+        showToast(`Added ${newAssets.length} file${newAssets.length > 1 ? "s" : ""} to library`);
+      }
+    } else {
+      showToast("Unsupported file format. Try MP3, WAV, M4A, AAC, OGG, MP4, or JPG.");
     }
   };
 

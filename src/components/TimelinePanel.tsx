@@ -1005,13 +1005,15 @@ export function TimelinePanel({
                     }}
                     title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Double-click to open Waveform Editor"})`}
                     style={{ left, width }}
-                    className={`absolute top-1.5 bottom-1.5 rounded bg-[#071915] border px-2 flex items-center overflow-hidden ${
+                    className={`absolute top-1.5 bottom-1.5 rounded-lg bg-gradient-to-b from-[#0c2836] via-[#09202b] to-[#071821] border px-2 flex items-center overflow-hidden shadow-inner transition-shadow ${
                       timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
                     } ${
-                      isSelected ? "border-white ring-2 ring-white z-10" : "border-[#2ee6a6]/60 hover:border-[#2ee6a6]"
+                      isSelected
+                        ? "border-[#7dd3fc] ring-2 ring-[#38bdf8]/80 z-10 shadow-lg shadow-[#0ea5e9]/20"
+                        : "border-[#22d3ee]/45 hover:border-[#67e8f9]/85"
                     } ${track.muted ? "opacity-40" : ""}`}
                   >
-                    {/* High-DPI Stereo Mint-Emerald Waveform Canvas */}
+                    {/* Smooth Symmetric Cyan-Teal Waveform Canvas */}
                     <AudioWaveformCanvas
                       waveform={track.waveform || []}
                       waveformR={track.waveformR}
@@ -1019,34 +1021,35 @@ export function TimelinePanel({
                       heightPx={Math.max(26, trackHeights.audio - 12)}
                       volume={track.volume ?? 100}
                       muted={track.muted}
+                      variant="timeline"
                     />
 
-                    {/* Fade In / Fade Out transition overlays */}
+                    {/* Smooth Fade In / Fade Out transition curves */}
                     {fiPct > 1 && (
                       <div
-                        className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-black/75 to-transparent"
+                        className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-[#050d12]/80 to-transparent"
                         style={{ width: `${fiPct}%` }}
                       />
                     )}
                     {foPct > 1 && (
                       <div
-                        className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-black/75 to-transparent"
+                        className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-[#050d12]/80 to-transparent"
                         style={{ width: `${foPct}%` }}
                       />
                     )}
 
                     <div className="relative z-10 flex items-center justify-between w-full gap-1.5 pointer-events-none self-start pt-0.5">
-                      <span className="text-[10px] font-semibold text-[#e6fff6] drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] truncate">
+                      <span className="text-[10px] font-semibold text-[#e0f7ff] bg-[#071821]/70 backdrop-blur-[2px] px-1.5 py-0.5 rounded truncate">
                         {track.name}
                       </span>
-                      <span className="text-[9px] font-mono text-[#a7f3d0] bg-black/55 px-1 rounded shrink-0">
+                      <span className="text-[9px] font-mono text-[#a5f3fc] bg-[#071821]/75 px-1.5 py-0.5 rounded shrink-0">
                         {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
                         {track.volume}%
                       </span>
                     </div>
                     <div
                       onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
-                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#2ee6a6]"
+                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#38bdf8]/80 transition-colors"
                     />
                   </div>
                 );

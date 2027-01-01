@@ -105,8 +105,19 @@ export function InstallAppModal({
           ) : null}
 
           {isInIframe && !isInstalled && (
-            <div className="rounded-xl bg-[#181b23] border border-[#2d3345] p-3 text-xs text-[#c5cada] leading-relaxed">
-              Open this app directly in a full browser tab (for example, your live website URL) to enable one-click installation.
+            <div className="rounded-xl bg-[#181b23] border border-[#2d3345] p-3.5 text-xs text-[#c5cada] leading-relaxed space-y-2.5">
+              <p>
+                Browser security blocks one-click install inside embedded preview frames. Open DrishyaCut in its own browser tab to install it directly.
+              </p>
+              <a
+                href={typeof window !== "undefined" ? window.location.href : "/"}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081018] font-semibold text-xs transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Open Full App to Install</span>
+              </a>
             </div>
           )}
 

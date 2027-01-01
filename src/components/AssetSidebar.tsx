@@ -10,14 +10,18 @@ import {
   Loader2,
   Mic,
   Music,
+  Pause,
+  Play,
   Plus,
   Search,
   Sparkles,
   Square,
   Type,
   Upload,
+  Volume2,
   Wand2,
 } from "lucide-react";
+import { AudioWaveformCanvas } from "./AudioWaveformCanvas";
 import { AiVideoPanel } from "./AiVideoPanel";
 import {
   AudioTrackItem,
@@ -128,6 +132,12 @@ export function AssetSidebar({
   const [transQuery, setTransQuery] = useState("");
   const [textCategory, setTextCategory] = useState<"All" | "Titles" | "Captions" | "Social" | "News" | "Styled">("All");
 
+  // Modern Audio Studio preview state
+  const [audioPreviewId, setAudioPreviewId] = useState<string | null>(null);
+  const [audioPreviewProgress, setAudioPreviewProgress] = useState(0);
+  const [audioDragOver, setAudioDragOver] = useState(false);
+  const sidebarAudioElRef = useRef<HTMLAudioElement | null>(null);
+
   // Audio-to-Text studio state
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -156,6 +166,38 @@ export function AssetSidebar({
       if (audioPreviewUrl) URL.revokeObjectURL(audioPreviewUrl);
     };
   }, [audioPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      sidebarAudioElRef.current?.pause();
+    };
+  }, []);
+
+  const toggleSidebarAudioPreview = (id: string, url: string) => {
+    if (audioPreviewId === id) {
+      sidebarAudioElRef.current?.pause();
+      setAudioPreviewId(null);
+      setAudioPreviewProgress(0);
+      return;
+    }
+    if (sidebarAudioElRef.current) {
+      sidebarAudioElRef.current.pause();
+    }
+    const el = new Audio(url);
+    sidebarAudioElRef.current = el;
+    setAudioPreviewId(id);
+    setAudioPreviewProgress(0);
+    el.ontimeupdate = () => {
+      if (el.duration > 0) setAudioPreviewProgress(el.currentTime / el.duration);
+    };
+    el.onended = () => {
+      setAudioPreviewId(null);
+      setAudioPreviewProgress(0);
+    };
+    el.play().catch(() => {
+      setAudioPreviewId(null);
+    });
+  };
 
   useEffect(() => {
     if (!externalTranscribeTarget) return;
@@ -423,7 +465,7 @@ export function AssetSidebar({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,video/*,audio/*"
+                accept="image/*,video/*,audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.wma,.aiff,.aif"
                 multiple
                 className="hidden"
                 onChange={(e) => {
@@ -439,8 +481,8 @@ export function AssetSidebar({
                 className="w-full py-3 px-3 rounded-lg border border-dashed border-[#343a4d] hover:border-[#e85d35] bg-[#181b23] text-center transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4 text-[#e85d35] mx-auto mb-1" />
-                <p className="text-xs font-medium text-[#d2d6e3]">Import Video or Photos</p>
-                <p className="text-[11px] text-[#7e8599] mt-0.5">MP4, WebM, JPG, PNG, MP3</p>
+                <p className="text-xs font-medium text-[#d2d6e3]">Import Video, Photos or Audio</p>
+                <p className="text-[11px] text-[#7e8599] mt-0.5">MP4, WebM, JPG, PNG, MP3, WAV, M4A</p>
               </button>
 
               <div className="grid grid-cols-2 gap-2">
@@ -1003,22 +1045,25 @@ export function AssetSidebar({
           </>
         )}
 
-        {/* AUDIO & WAVEFORM STUDIO TAB */}
+        {/* MODERN AUDIO STUDIO TAB */}
         {activeTab === "audio" && (
           <>
-            <div className="px-4 py-3 border-b border-[#232734] flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">Audio Studio</h2>
+            <div className="px-4 py-3 border-b border-[#1e2636] flex items-center justify-between bg-[#0e141f]">
+              <div className="flex items-center gap-2">
+                <Volume2 className="w-4 h-4 text-[#38bdf8]" />
+                <h2 className="text-sm font-semibold text-white">Audio Studio</h2>
+              </div>
               <button
                 onClick={() => audioInputRef.current?.click()}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#2d9b8f] hover:bg-[#35b3a5] text-white text-xs font-medium cursor-pointer transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0ea5e9] hover:bg-[#38bdf8] text-[#041019] text-xs font-semibold cursor-pointer transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Upload
+                Import Audio
               </button>
               <input
                 ref={audioInputRef}
                 type="file"
-                accept="audio/*"
+                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.wma,.aiff,.aif,.mpga,.amr,.m4b,.caf"
                 multiple
                 className="hidden"
                 onChange={(e) => {
@@ -1028,95 +1073,174 @@ export function AssetSidebar({
               />
             </div>
 
-            <div className="flex-1 overflow-y-auto p-3 space-y-3">
+            <div className="flex-1 overflow-y-auto p-3 space-y-3 bg-[#0c111a]">
+              {/* Sleek Drag & Drop Audio Import Zone */}
+              <div
+                onClick={() => audioInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setAudioDragOver(true);
+                }}
+                onDragLeave={() => setAudioDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setAudioDragOver(false);
+                  if (e.dataTransfer.files?.length) onUploadMediaFiles(e.dataTransfer.files);
+                }}
+                className={`rounded-xl border border-dashed p-3.5 text-center transition-all cursor-pointer ${
+                  audioDragOver
+                    ? "border-[#38bdf8] bg-[#0ea5e9]/15"
+                    : "border-[#24324a] bg-[#101827] hover:border-[#38bdf8]/70 hover:bg-[#131e31]"
+                }`}
+              >
+                <div className="w-8 h-8 rounded-full bg-[#0ea5e9]/15 text-[#38bdf8] flex items-center justify-center mx-auto mb-1.5">
+                  <Music className="w-4 h-4" />
+                </div>
+                <p className="text-xs font-semibold text-white">Drop or Choose Audio File</p>
+                <p className="text-[10px] text-[#7f92b0] mt-0.5">
+                  MP3 · WAV · M4A · AAC · OGG · FLAC · OPUS
+                </p>
+              </div>
+
+              {/* Sound & Music Library Banner */}
               {onOpenStudioHub && (
                 <button
                   onClick={() => onOpenStudioHub("audio")}
-                  className="w-full py-2 px-3 rounded-lg bg-[#2ee6a6]/15 hover:bg-[#2ee6a6] border border-[#2ee6a6]/50 text-[#2ee6a6] hover:text-[#0b0c10] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                  className="w-full p-2.5 rounded-xl bg-gradient-to-r from-[#0c273b] to-[#111c33] hover:from-[#10334d] hover:to-[#172644] border border-[#224163] text-left flex items-center justify-between gap-2 cursor-pointer transition-all"
                 >
-                  <Music className="w-3.5 h-3.5" />
-                  <span>Browse 166+ SFX & Music Library</span>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-white">Sound & Music Library</div>
+                    <div className="text-[10px] text-[#7dd3fc] mt-0.5">
+                      166+ Royalty-Free Cues, Ambience & SFX
+                    </div>
+                  </div>
+                  <span className="px-2 py-1 rounded-md bg-[#38bdf8]/15 text-[#38bdf8] text-[10px] font-semibold shrink-0">
+                    Open
+                  </span>
                 </button>
               )}
-              {/* Active Timeline Tracks with direct Waveform Editor launch */}
+
+              {/* Active Timeline Audio Tracks */}
               {audioTracks.length > 0 && (
-                <div className="space-y-2 pb-3 border-b border-[#232734]">
-                  <div className="text-[10px] font-semibold uppercase tracking-wider text-[#2ee6a6] px-0.5">
-                    Timeline Audio ({audioTracks.length})
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between px-0.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-[#38bdf8]">
+                      On Timeline ({audioTracks.length})
+                    </span>
                   </div>
-                  {audioTracks.map((tr) => (
-                    <div
-                      key={tr.id}
-                      className="p-2.5 rounded-lg bg-[#0a1715] border border-[#2ee6a6]/35 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#e6fff6] truncate">{tr.name}</span>
-                        <span className="text-[10px] font-mono text-[#7dd3c8] shrink-0">
-                          {formatShortTime(tr.duration)}
-                        </span>
-                      </div>
-                      <div className="h-8 rounded bg-[#05080a] border border-[#1a2e29] flex items-center gap-[1px] px-1 overflow-hidden">
-                        {(tr.waveform || []).slice(0, 64).map((v, i) => (
-                          <div
-                            key={i}
-                            className="flex-1 rounded-full bg-[#2ee6a6]/85"
-                            style={{ height: `${Math.max(8, Math.min(92, Math.round(v * 90)))}%` }}
-                          />
-                        ))}
-                      </div>
-                      {onOpenAudioEditor && (
-                        <button
-                          onClick={() => onOpenAudioEditor(tr)}
-                          className="w-full py-1.5 rounded-md bg-[#2ee6a6]/15 hover:bg-[#2ee6a6]/25 border border-[#2ee6a6]/50 text-[#2ee6a6] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <AudioWaveform className="w-3.5 h-3.5" />
-                          <span>Open Waveform Editor</span>
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6d748a] px-0.5">
-                Library Files
-              </div>
-
-              {audioMedia.length === 0 ? (
-                <div className="py-8 px-4 text-center space-y-3 rounded-lg border border-dashed border-[#2c3345] bg-[#141720]">
-                  <Music className="w-6 h-6 text-[#2ee6a6]/70 mx-auto" />
-                  <p className="text-xs text-[#8a91a6] leading-relaxed">
-                    Upload MP3, WAV, or M4A music and voiceover files, or add a video to edit its stereo waveform.
-                  </p>
-                  <button
-                    onClick={() => audioInputRef.current?.click()}
-                    className="px-4 py-2 rounded-lg bg-[#1d212c] hover:bg-[#272c3a] border border-[#2f3547] text-xs font-medium text-white cursor-pointer"
-                  >
-                    Choose Audio File
-                  </button>
-                </div>
-              ) : (
-                audioMedia.map((asset) => (
-                  <button
-                    key={asset.id}
-                    onClick={() => onAddAudioAsset(asset)}
-                    className="w-full p-2.5 rounded-lg bg-[#181b24] hover:bg-[#1f232e] border border-[#262a36] hover:border-[#2ee6a6] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-md bg-[#2ee6a6]/15 flex items-center justify-center shrink-0">
-                        <Music className="w-4 h-4 text-[#2ee6a6]" />
-                      </div>
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-white truncate">{asset.name}</div>
-                        <div className="text-[11px] font-mono text-[#8a91a6]">
-                          {formatShortTime(asset.duration)}
+                  {audioTracks.map((tr) => {
+                    const isPlaying = audioPreviewId === `tr-${tr.id}`;
+                    return (
+                      <div
+                        key={tr.id}
+                        className="p-2.5 rounded-xl bg-[#101827] border border-[#1f2f47] hover:border-[#38bdf8]/55 space-y-2 transition-colors"
+                      >
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => toggleSidebarAudioPreview(`tr-${tr.id}`, tr.url)}
+                            title={isPlaying ? "Pause preview" : "Play preview"}
+                            className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                              isPlaying
+                                ? "bg-[#38bdf8] text-[#041019]"
+                                : "bg-[#1a273d] hover:bg-[#38bdf8] text-[#7dd3fc] hover:text-[#041019]"
+                            }`}
+                          >
+                            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+                          </button>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-[#e6f3ff] truncate">{tr.name}</div>
+                            <div className="text-[10px] font-mono text-[#7f92b0]">
+                              {formatShortTime(tr.duration)} · {tr.volume}%
+                            </div>
+                          </div>
                         </div>
+
+                        <div className="h-8 rounded-lg bg-[#080e18] border border-[#19263b] overflow-hidden px-1">
+                          <AudioWaveformCanvas
+                            waveform={tr.waveform || []}
+                            waveformR={tr.waveformR}
+                            widthPx={240}
+                            heightPx={30}
+                            volume={tr.volume ?? 100}
+                            muted={tr.muted}
+                            progress={isPlaying ? audioPreviewProgress : undefined}
+                            variant="inline"
+                          />
+                        </div>
+
+                        {onOpenAudioEditor && (
+                          <button
+                            onClick={() => onOpenAudioEditor(tr)}
+                            className="w-full py-1.5 rounded-lg bg-[#162338] hover:bg-[#1d2e4a] border border-[#243957] text-[#7dd3fc] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <AudioWaveform className="w-3.5 h-3.5" />
+                            <span>Edit Waveform & Audio</span>
+                          </button>
+                        )}
                       </div>
-                    </div>
-                    <Plus className="w-4 h-4 text-[#7e8599] shrink-0" />
-                  </button>
-                ))
+                    );
+                  })}
+                </div>
               )}
+
+              {/* Imported Audio Library Files */}
+              <div className="space-y-2 pt-1">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#6e809d] px-0.5">
+                  Imported Audio ({audioMedia.length})
+                </div>
+
+                {audioMedia.length === 0 ? (
+                  <p className="text-[11px] text-[#6e809d] px-1 py-2 leading-relaxed">
+                    Imported MP3, WAV, M4A, or voiceover files will appear here and automatically land on your timeline.
+                  </p>
+                ) : (
+                  audioMedia.map((asset) => {
+                    const isPlaying = audioPreviewId === `lib-${asset.id}`;
+                    return (
+                      <div
+                        key={asset.id}
+                        className="p-2 rounded-xl bg-[#101827] hover:bg-[#152035] border border-[#1d2a40] hover:border-[#38bdf8]/50 flex items-center gap-2 transition-colors"
+                      >
+                        <button
+                          onClick={() => toggleSidebarAudioPreview(`lib-${asset.id}`, asset.url)}
+                          className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                            isPlaying
+                              ? "bg-[#38bdf8] text-[#041019]"
+                              : "bg-[#1a273d] hover:bg-[#38bdf8] text-[#7dd3fc] hover:text-[#041019]"
+                          }`}
+                        >
+                          {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-0.5" />}
+                        </button>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-medium text-white truncate">{asset.name}</span>
+                            <span className="text-[9px] font-mono text-[#7f92b0] shrink-0">
+                              {formatShortTime(asset.duration)}
+                            </span>
+                          </div>
+                          <div className="h-4 overflow-hidden">
+                            <AudioWaveformCanvas
+                              waveform={asset.waveform || []}
+                              waveformR={asset.waveformR}
+                              widthPx={150}
+                              heightPx={16}
+                              progress={isPlaying ? audioPreviewProgress : 0}
+                              variant="inline"
+                            />
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => onAddAudioAsset(asset)}
+                          title="Add to timeline"
+                          className="p-1.5 rounded-lg bg-[#0ea5e9]/15 hover:bg-[#0ea5e9] text-[#38bdf8] hover:text-[#041019] transition-colors cursor-pointer shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
             </div>
           </>
         )}

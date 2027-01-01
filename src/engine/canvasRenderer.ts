@@ -105,18 +105,22 @@ export function getOrLoadVideo(
   video.src = url;
 
   if (onLoaded) videoReadyCallbacks.set(video, onLoaded);
+  let errorNotified = false;
   const notify = () => {
     const cb = videoReadyCallbacks.get(video);
     cb?.();
+  };
+  const notifyError = () => {
+    if (errorNotified) return;
+    errorNotified = true;
+    notify();
   };
 
   video.addEventListener("loadedmetadata", notify);
   video.addEventListener("loadeddata", notify);
   video.addEventListener("canplay", notify);
-  video.addEventListener("canplaythrough", notify);
   video.addEventListener("seeked", notify);
-  video.addEventListener("playing", notify);
-  video.addEventListener("error", notify);
+  video.addEventListener("error", notifyError);
 
   // Attach to an offscreen DOM container so Chrome/Safari/Edge actively decode video frames
   const pool = getHiddenMediaPool();
