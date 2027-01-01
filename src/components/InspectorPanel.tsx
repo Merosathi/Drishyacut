@@ -50,6 +50,8 @@ import {
   TRANSITION_PRESETS,
   VIDEO_EFFECTS,
 } from "../data/presets";
+import { ColorGradingPanel } from "./studio/ColorGradingPanel";
+import { STUDIO_EFFECT_MAP } from "../data/studio/effectsLibrary";
 import { useState } from "react";
 import { EffectControlsPanel } from "./EffectControlsPanel";
 
@@ -523,7 +525,7 @@ export function InspectorPanel({
                 <div className="flex justify-between text-[11px] mb-1">
                   <span className="text-[#9ea5b8]">{label}</span>
                   <span className="font-mono text-white">
-                    {adj[key] > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
+                    {Number(adj[key] ?? 0) > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
                     {unit}
                   </span>
                 </div>
@@ -531,7 +533,7 @@ export function InspectorPanel({
                   type="range"
                   min={min}
                   max={max}
-                  value={adj[key]}
+                  value={Number(adj[key] ?? 0)}
                   onChange={(e) =>
                     onUpdateLayer(layer.id, {
                       adjustments: { ...adj, [key]: parseInt(e.target.value, 10) },
@@ -1243,7 +1245,7 @@ export function InspectorPanel({
                 <div className="flex justify-between text-[11px] mb-1">
                   <span className="text-[#9ea5b8]">{label}</span>
                   <span className="font-mono text-white">
-                    {adj[key] > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
+                    {Number(adj[key] ?? 0) > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
                     {unit}
                   </span>
                 </div>
@@ -1251,7 +1253,7 @@ export function InspectorPanel({
                   type="range"
                   min={min}
                   max={max}
-                  value={adj[key]}
+                  value={Number(adj[key] ?? 0)}
                   onChange={(e) =>
                     onUpdateClip(clip.id, {
                       adjustments: { ...adj, [key]: parseInt(e.target.value, 10) },
@@ -1459,7 +1461,7 @@ export function InspectorPanel({
           ) : (
             <div className="space-y-2">
               {clipEffects.map((fx) => {
-                const preset = VIDEO_EFFECTS.find((p) => p.id === fx.id);
+                const preset = STUDIO_EFFECT_MAP[fx.id] || VIDEO_EFFECTS.find((p) => p.id === fx.id);
                 return (
                   <div key={fx.id} className="p-2 rounded-md bg-[#181b24] border border-[#262a36] space-y-1.5">
                     <div className="flex items-center justify-between text-[11px]">
@@ -1554,6 +1556,83 @@ export function InspectorPanel({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Studio Color Wheels & LUTs */}
+        <div className="pt-3 border-t border-[#232734]">
+          <ColorGradingPanel
+            adjustments={adj}
+            onChange={(patch, filter) =>
+              onUpdateClip(clip.id, {
+                ...(filter ? { filter } : {}),
+                adjustments: { ...adj, ...patch },
+              })
+            }
+          />
+        </div>
+
+        {/* Mask & Identity Redaction */}
+        <div className="pt-3 border-t border-[#232734] space-y-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9ea5b8]">
+            Mask & Redaction
+          </div>
+          <select
+            value={clip.mask?.shape || "none"}
+            onChange={(e) =>
+              onUpdateClip(clip.id, {
+                mask: {
+                  shape: e.target.value as NonNullable<TimelineClip["mask"]>["shape"],
+                  x: clip.mask?.x ?? 0.5,
+                  y: clip.mask?.y ?? 0.5,
+                  w: clip.mask?.w ?? 0.35,
+                  h: clip.mask?.h ?? 0.25,
+                  feather: clip.mask?.feather ?? 12,
+                  inverted: clip.mask?.inverted ?? false,
+                },
+              })
+            }
+            className="w-full bg-[#1a1d26] border border-[#2a2f3e] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+          >
+            <option value="none">None</option>
+            <option value="redaction-blur">Identity Blur (Pixelate)</option>
+            <option value="redaction-bar">Black Redaction Bar</option>
+            <option value="rect">Rectangle Mask</option>
+            <option value="circle">Circle Mask</option>
+            <option value="ellipse">Ellipse Mask</option>
+          </select>
+
+          {clip.mask && clip.mask.shape !== "none" && (
+            <div className="space-y-1.5 pt-1">
+              {(
+                [
+                  { k: "x", label: "Position X" },
+                  { k: "y", label: "Position Y" },
+                  { k: "w", label: "Width" },
+                  { k: "h", label: "Height" },
+                ] as const
+              ).map((m) => (
+                <div key={m.k} className="space-y-0.5">
+                  <div className="flex justify-between text-[10px] text-[#9ea5b8]">
+                    <span>{m.label}</span>
+                    <span className="font-mono">{Math.round((clip.mask?.[m.k] ?? 0.5) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={0.95}
+                    step={0.01}
+                    value={clip.mask?.[m.k] ?? 0.5}
+                    onChange={(e) =>
+                      onUpdateClip(clip.id, {
+                        mask: { ...clip.mask!, [m.k]: Number(e.target.value) },
+                      })
+                    }
+                    className="w-full accent-[#e85d35]"
+                  />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </aside>

@@ -6,6 +6,7 @@ import {
   Film,
   FolderOpen,
   Keyboard,
+  LayoutGrid,
   Monitor,
   MonitorDown,
   Redo2,
@@ -31,6 +32,7 @@ interface TopHeaderProps {
   onLoadProject: () => void;
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
+  onOpenStudioHub?: (tab?: "images" | "videos" | "text" | "newsroom" | "audio" | "history") => void;
   showInstallButton?: boolean;
   onOpenInstall?: () => void;
 }
@@ -51,6 +53,7 @@ export function TopHeader({
   onLoadProject,
   onOpenExport,
   onOpenShortcuts,
+  onOpenStudioHub,
   showInstallButton,
   onOpenInstall,
 }: TopHeaderProps) {
@@ -259,6 +262,16 @@ export function TopHeader({
           <Save className="w-3.5 h-3.5" />
           <span>Save</span>
         </button>
+        {onOpenStudioHub && (
+          <button
+            onClick={() => onOpenStudioHub("images")}
+            title="Open DrishyaCut Creative Studio (150+ Image & Video Templates, Text, Newsroom, Audio)"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#181b23] hover:bg-[#232836] border border-[#2d3345] text-xs font-medium text-[#e6e8f0] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LayoutGrid className="w-3.5 h-3.5 text-[#d4a24c]" />
+            <span className="hidden sm:inline">Studio Hub</span>
+          </button>
+        )}
         {showInstallButton && onOpenInstall && (
           <button
             onClick={onOpenInstall}

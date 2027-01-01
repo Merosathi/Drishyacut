@@ -48,9 +48,18 @@ import { AudioWaveformStudio } from "./components/AudioWaveformStudio";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { InstallAppModal } from "./components/InstallAppModal";
 import { OfflineIndicator } from "./components/OfflineIndicator";
+import { CreativeHubModal, HubTab } from "./components/studio/CreativeHubModal";
+import { STUDIO_EFFECT_MAP } from "./data/studio/effectsLibrary";
+import {
+  AudioLibraryItem,
+  ProjectSnapshot,
+  TextLibraryPreset,
+  VideoTemplateDef,
+} from "./types/studio";
 import { usePWAInstall } from "./hooks/usePWAInstall";
 
 const STORAGE_KEY = "drishyacut_project_v3";
+const SNAPSHOTS_KEY = "drishyacut_snapshots_v1";
 
 function normalizeClip(clip: TimelineClip): TimelineClip {
   return {
@@ -156,6 +165,16 @@ export default function App() {
   const [editingAudioTrackId, setEditingAudioTrackId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  const [studioHubOpen, setStudioHubOpen] = useState(false);
+  const [studioHubTab, setStudioHubTab] = useState<HubTab>("images");
+  const [snapshots, setSnapshots] = useState<ProjectSnapshot[]>(() => {
+    try {
+      const raw = localStorage.getItem(SNAPSHOTS_KEY);
+      return raw ? (JSON.parse(raw) as ProjectSnapshot[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [rightPanelMode, setRightPanelMode] = useState<"inspector" | "effect-controls">("inspector");
   const [timelineTool, setTimelineTool] = useState<"select" | "razor">("select");
   const [linkedSelection, setLinkedSelection] = useState(true);
@@ -676,7 +695,7 @@ export default function App() {
 
   const handleAddEffectToClip = useCallback(
     (clipId: string, effectId: VideoEffectId) => {
-      const preset = VIDEO_EFFECTS.find((e) => e.id === effectId);
+      const preset = STUDIO_EFFECT_MAP[effectId] || VIDEO_EFFECTS.find((e) => e.id === effectId);
       if (!preset) return;
       commitProject((prev) => ({
         ...prev,
@@ -1473,6 +1492,11 @@ export default function App() {
           setExportOpen(true);
         }}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onOpenStudioHub={(t) => {
+          setIsPlaying(false);
+          setStudioHubTab(t || "images");
+          setStudioHubOpen(true);
+        }}
         showInstallButton={!pwaInstall.isInstalled}
         onOpenInstall={() => setInstallOpen(true)}
       />
@@ -1503,6 +1527,11 @@ export default function App() {
           onOpenAudioEditor={(track) => {
             setIsPlaying(false);
             setEditingAudioTrackId(track.id);
+          }}
+          onOpenStudioHub={(t) => {
+            setIsPlaying(false);
+            setStudioHubTab(t);
+            setStudioHubOpen(true);
           }}
         />
 
@@ -1690,6 +1719,155 @@ export default function App() {
       />
 
       <OfflineIndicator />
+
+      {studioHubOpen && (
+        <CreativeHubModal
+          initialTab={studioHubTab}
+          onClose={() => setStudioHubOpen(false)}
+          onApplyVideoTemplate={(tpl: VideoTemplateDef, mode: "replace" | "append") => {
+            const seq = tpl.buildSequence();
+            commitProject((prev) => {
+              if (mode === "replace") {
+                return {
+                  ...prev,
+                  title: seq.title,
+                  aspectRatio: tpl.aspectRatio,
+                  canvasWidth: tpl.width,
+                  canvasHeight: tpl.height,
+                  bgColor: seq.bgColor,
+                  clips: seq.clips,
+                  layers: seq.layers,
+                  texts: seq.texts,
+                  markers: seq.markers,
+                };
+              }
+              const offset = computeTotalDuration(prev.clips, prev.texts, prev.audioTracks);
+              return {
+                ...prev,
+                clips: [...prev.clips, ...seq.clips],
+                layers: [...prev.layers, ...seq.layers.map((l) => ({ ...l, startTime: l.startTime + offset }))],
+                texts: [...prev.texts, ...seq.texts.map((t) => ({ ...t, startTime: t.startTime + offset }))],
+                markers: [...prev.markers, ...seq.markers.map((m) => ({ ...m, time: m.time + offset }))],
+              };
+            });
+            if (mode === "replace") {
+              setCurrentTime(0);
+              setSelected(seq.clips[0] ? { kind: "clip", id: seq.clips[0].id } : null);
+            }
+            showToast(`${mode === "replace" ? "Loaded" : "Appended"} "${tpl.name}" template`);
+          }}
+          onAddTextPreset={(preset: TextLibraryPreset) => {
+            const item: TextOverlay = {
+              id: uid("txt"),
+              templateId: preset.baseTemplateId,
+              text: preset.sampleText,
+              subtitle: preset.sampleSubtitle,
+              startTime: Number(currentTime.toFixed(2)),
+              duration: 4.0,
+              x: preset.x,
+              y: preset.y,
+              fontSize: preset.fontSize,
+              color: preset.color,
+              accentColor: preset.accentColor,
+              bgColor: preset.bgColor,
+              bgOpacity: preset.bgOpacity,
+              align: preset.align,
+              bold: preset.bold,
+              shadow: preset.shadow,
+              animation: preset.animation,
+              opacity: 100,
+              fontFamily: preset.fontFamily,
+              letterSpacing: preset.letterSpacing,
+              strokeColor: preset.strokeColor,
+              strokeWidth: preset.strokeWidth,
+              gradientEndColor: preset.gradientEndColor,
+              textEffect: preset.textEffect,
+              layoutMode: preset.layoutMode,
+            };
+            commitProject((prev) => ({ ...prev, texts: [...prev.texts, item] }));
+            setSelected({ kind: "text", id: item.id });
+            showToast(`Added "${preset.name}" text style`);
+          }}
+          onInsertGraphicToTimeline={(dataUrl: string, name: string, asLayer: boolean) => {
+            const asset: MediaAsset = {
+              id: uid("gfx"),
+              name,
+              type: "image",
+              url: dataUrl,
+              thumbnailUrl: dataUrl,
+              duration: 5.0,
+            };
+            commitProject((prev) => ({ ...prev, mediaLibrary: [asset, ...prev.mediaLibrary] }));
+            if (asLayer) {
+              handleAddLayerFromAsset(asset);
+            } else {
+              handleAddClipFromAsset(asset);
+            }
+            showToast(`Inserted "${name}" onto timeline`);
+          }}
+          onAddAudioLibraryCue={(item: AudioLibraryItem, url: string, waveform: number[], waveformR: number[]) => {
+            const track: AudioTrackItem = {
+              id: uid("aud"),
+              assetId: item.id,
+              name: item.name,
+              url,
+              startTime: Number(currentTime.toFixed(2)),
+              duration: item.duration,
+              trimStart: 0,
+              sourceDuration: item.duration,
+              volume: 95,
+              muted: false,
+              speed: 1,
+              fadeIn: 0.25,
+              fadeOut: 0.5,
+              fadeCurve: "smooth",
+              effect: "none",
+              effectIntensity: 60,
+              waveform,
+              waveformR,
+            };
+            commitProject((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, track] }));
+            setSelected({ kind: "audio", id: track.id });
+            showToast(`Added "${item.name}" to Audio Track`);
+          }}
+          snapshots={snapshots}
+          onSaveSnapshot={(label: string) => {
+            const snap: ProjectSnapshot = {
+              id: uid("snap"),
+              label,
+              timestamp: Date.now(),
+              clipCount: project.clips.length,
+              duration: totalDuration,
+              isAuto: false,
+              data: JSON.stringify(project),
+            };
+            setSnapshots((prev) => {
+              const next = [snap, ...prev].slice(0, 12);
+              try { localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+              return next;
+            });
+            showToast(`Saved snapshot "${label}"`);
+          }}
+          onRestoreSnapshot={(snap: ProjectSnapshot) => {
+            try {
+              const parsed = JSON.parse(snap.data) as ProjectState;
+              const normalized = normalizeProject(parsed);
+              commitProject(() => normalized);
+              setCurrentTime(0);
+              showToast(`Restored "${snap.label}"`);
+            } catch {
+              showToast("Could not restore snapshot");
+            }
+          }}
+          onDeleteSnapshot={(id: string) => {
+            setSnapshots((prev) => {
+              const next = prev.filter((s) => s.id !== id);
+              try { localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+              return next;
+            });
+          }}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-[284px] left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-lg bg-[#1c202b] border border-[#32384c] text-xs font-medium text-white shadow-xl pointer-events-none">

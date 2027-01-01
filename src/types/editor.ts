@@ -58,7 +58,8 @@ export type TransitionType =
   | "flash-white"
   | "flash-black"
   | "blur-fade"
-  | "spin-zoom";
+  | "spin-zoom"
+  | (string & {});
 
 export type VideoEffectId =
   | "film-grain"
@@ -80,7 +81,8 @@ export type VideoEffectId =
   | "vignette-pulse"
   | "contrast-pop"
   | "sepia-classic"
-  | "speed-lines";
+  | "speed-lines"
+  | (string & {});
 
 export interface AppliedEffect {
   id: VideoEffectId;
@@ -142,7 +144,8 @@ export type TextTemplateId =
   | "chapter-marker"
   | "subscribe-cta"
   | "stat-callout"
-  | "handwritten-note";
+  | "handwritten-note"
+  | (string & {});
 
 export type TextAnimation = "none" | "fade" | "slide-up" | "slide-down" | "pop" | "typewriter";
 
@@ -182,11 +185,22 @@ export interface ColorAdjustments {
   blur: number; // 0 - 20 px
   sepia: number; // 0 - 100
   vignette: number; // 0 - 100
+  tint?: number; // -50 to 50 (green/magenta)
+  highlights?: number; // -50 to 50
+  shadows?: number; // -50 to 50
+  sharpen?: number; // 0 to 100
+  liftHex?: string;
+  gammaHex?: string;
+  gainHex?: string;
+  wheelStrength?: number; // 0 to 100
 }
 
 export interface TransitionConfig {
   type: TransitionType;
   duration: number;
+  intensity?: number; // 0 - 100
+  direction?: "left" | "right" | "up" | "down";
+  speed?: number; // 0.5 - 2.0
 }
 
 export type KeyframeProperty = "x" | "y" | "scale" | "rotation" | "opacity";
@@ -231,6 +245,15 @@ export interface TimelineClip {
   muted: boolean;
   volume: number;
   keyframes?: KeyframesMap;
+  mask?: {
+    shape: "none" | "rect" | "circle" | "ellipse" | "redaction-blur" | "redaction-bar";
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    feather: number;
+    inverted: boolean;
+  };
   transitionOut: TransitionConfig;
 }
 
@@ -281,6 +304,33 @@ export interface TextOverlay {
   shadow: boolean;
   animation: TextAnimation;
   opacity: number;
+  fontFamily?: string;
+  letterSpacing?: number;
+  rotation?: number;
+  strokeColor?: string;
+  strokeWidth?: number;
+  gradientEndColor?: string;
+  textEffect?:
+    | "none"
+    | "3d"
+    | "metallic"
+    | "gold"
+    | "silver"
+    | "chrome"
+    | "neon"
+    | "glow"
+    | "fire"
+    | "smoke"
+    | "liquid"
+    | "glass"
+    | "gradient"
+    | "emboss"
+    | "bevel"
+    | "outline"
+    | "glitch"
+    | "reflection"
+    | "shadow-heavy";
+  layoutMode?: "horizontal" | "vertical" | "curved";
 }
 
 export type AudioEffectId =

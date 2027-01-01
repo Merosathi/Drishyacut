@@ -790,7 +790,7 @@ export function EffectControlsPanel({
                   <div className="flex justify-between text-[10px] mb-0.5">
                     <span className="text-[#9ea5b8]">{label}</span>
                     <span className="font-mono text-white">
-                      {adj[key] > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
+                      {Number(adj[key] ?? 0) > 0 && key === "temperature" ? `+${adj[key]}` : adj[key]}
                       {unit}
                     </span>
                   </div>
@@ -798,7 +798,7 @@ export function EffectControlsPanel({
                     type="range"
                     min={min}
                     max={max}
-                    value={adj[key]}
+                    value={Number(adj[key] ?? 0)}
                     onChange={(e) => {
                       const nextAdj = { ...adj, [key]: parseInt(e.target.value, 10) };
                       if (target.kind === "clip") onUpdateClip(target.clip.id, { adjustments: nextAdj });

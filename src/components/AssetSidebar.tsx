@@ -11,6 +11,7 @@ import {
   Mic,
   Music,
   Plus,
+  Search,
   Sparkles,
   Square,
   Type,
@@ -31,9 +32,9 @@ import {
 import {
   PHOTO_TEMPLATES,
   TEXT_TEMPLATES,
-  TRANSITION_PRESETS,
-  VIDEO_EFFECTS,
 } from "../data/presets";
+import { EFFECT_CATEGORIES, STUDIO_EFFECTS_LIBRARY } from "../data/studio/effectsLibrary";
+import { STUDIO_TRANSITIONS_LIBRARY, TRANSITION_CATEGORIES } from "../data/studio/transitionsLibrary";
 import { extractAudioWaveform, formatShortTime, uid } from "../utils/time";
 
 interface TranscribedSegment {
@@ -67,6 +68,7 @@ interface AssetSidebarProps {
   onClearExternalTranscribeTarget: () => void;
   audioTracks?: AudioTrackItem[];
   onOpenAudioEditor?: (track: AudioTrackItem) => void;
+  onOpenStudioHub?: (tab: "images" | "videos" | "text" | "newsroom" | "audio" | "history") => void;
 }
 
 const RAIL_ITEMS: Array<{ id: SidebarTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -113,13 +115,17 @@ export function AssetSidebar({
   onClearExternalTranscribeTarget,
   audioTracks = [],
   onOpenAudioEditor,
+  onOpenStudioHub,
 }: AssetSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const transcribeFileRef = useRef<HTMLInputElement | null>(null);
 
   const [transDuration, setTransDuration] = useState(0.8);
-  const [effectCategory, setEffectCategory] = useState<"All" | "Light" | "Retro" | "Stylized" | "Motion">("All");
+  const [effectCategory, setEffectCategory] = useState<string>("All");
+  const [effectQuery, setEffectQuery] = useState("");
+  const [transCategory, setTransCategory] = useState<string>("All");
+  const [transQuery, setTransQuery] = useState("");
   const [textCategory, setTextCategory] = useState<"All" | "Titles" | "Captions" | "Social" | "News" | "Styled">("All");
 
   // Audio-to-Text studio state
@@ -358,10 +364,18 @@ export function AssetSidebar({
 
   const visualMedia = mediaLibrary.filter((m) => m.type === "image" || m.type === "video");
   const audioMedia = mediaLibrary.filter((m) => m.type === "audio");
-  const filteredEffects =
-    effectCategory === "All"
-      ? VIDEO_EFFECTS
-      : VIDEO_EFFECTS.filter((fx) => fx.category === effectCategory);
+  const filteredEffects = STUDIO_EFFECTS_LIBRARY.filter((fx) => {
+    if (effectCategory !== "All" && fx.category !== effectCategory) return false;
+    const q = effectQuery.trim().toLowerCase();
+    if (!q) return true;
+    return fx.label.toLowerCase().includes(q) || fx.category.toLowerCase().includes(q);
+  });
+  const filteredTransitions = STUDIO_TRANSITIONS_LIBRARY.filter((t) => {
+    if (transCategory !== "All" && t.category !== transCategory) return false;
+    const q = transQuery.trim().toLowerCase();
+    if (!q) return true;
+    return t.label.toLowerCase().includes(q) || t.category.toLowerCase().includes(q);
+  });
   const filteredTexts =
     textCategory === "All"
       ? TEXT_TEMPLATES
@@ -487,30 +501,37 @@ export function AssetSidebar({
           />
         )}
 
-        {/* EFFECTS TAB (20 Smooth Draggable Effects) */}
+        {/* EFFECTS TAB (200+ Searchable Studio Effects) */}
         {activeTab === "effects" && (
           <>
             <div className="px-4 py-3 border-b border-[#232734]">
-              <h2 className="text-sm font-semibold text-white">Video & Photo Effects</h2>
+              <h2 className="text-sm font-semibold text-white">Effects ({STUDIO_EFFECTS_LIBRARY.length})</h2>
               <p className="text-[11px] text-[#8a91a6] mt-0.5">
                 Drag onto any clip or click to apply
               </p>
+              <div className="relative mt-2">
+                <Search className="w-3.5 h-3.5 text-[#7e8599] absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={effectQuery}
+                  onChange={(e) => setEffectQuery(e.target.value)}
+                  placeholder="Search effects..."
+                  className="w-full bg-[#0b0c10] border border-[#2a2f3e] focus:border-[#e85d35] rounded-md pl-7 pr-2 py-1 text-[11px] text-white outline-none"
+                />
+              </div>
             </div>
 
-            <div className="px-3 pt-2.5 flex items-center gap-1 overflow-x-auto shrink-0 pb-1">
-              {(["All", "Light", "Retro", "Stylized", "Motion"] as const).map((cat) => (
-                <button
-                  key={cat}
-                  onClick={() => setEffectCategory(cat)}
-                  className={`px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    effectCategory === cat
-                      ? "bg-[#e85d35] text-white"
-                      : "bg-[#1a1d26] text-[#9ea5b8] hover:text-white"
-                  }`}
-                >
-                  {cat}
-                </button>
-              ))}
+            <div className="px-3 pt-2 pb-1 shrink-0">
+              <select
+                value={effectCategory}
+                onChange={(e) => setEffectCategory(e.target.value)}
+                className="w-full bg-[#1a1d26] border border-[#2a2f3e] rounded px-2 py-1 text-[11px] text-[#e6e8f0] outline-none"
+              >
+                <option value="All">All Categories ({EFFECT_CATEGORIES.length})</option>
+                {EFFECT_CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 grid grid-cols-2 gap-2 content-start">
@@ -536,12 +557,22 @@ export function AssetSidebar({
           </>
         )}
 
-        {/* TEXT DESIGNS TAB (24 Designs) */}
+        {/* TEXT DESIGNS TAB */}
         {activeTab === "text" && (
           <>
-            <div className="px-4 py-3 border-b border-[#232734]">
-              <h2 className="text-sm font-semibold text-white">Text Designs ({TEXT_TEMPLATES.length})</h2>
-              <p className="text-[11px] text-[#8a91a6] mt-0.5">Drag onto preview or click to add</p>
+            <div className="px-4 py-3 border-b border-[#232734] space-y-2">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Text Designs</h2>
+                <p className="text-[11px] text-[#8a91a6] mt-0.5">Quick titles or full 150+ library</p>
+              </div>
+              {onOpenStudioHub && (
+                <button
+                  onClick={() => onOpenStudioHub("text")}
+                  className="w-full py-1.5 rounded-md bg-[#d4a24c]/15 hover:bg-[#d4a24c] text-[#f5d08a] hover:text-[#0b0c10] border border-[#d4a24c]/50 text-[11px] font-semibold cursor-pointer transition-colors"
+                >
+                  Browse 153+ Text Styles & 3D
+                </button>
+              )}
             </div>
 
             <div className="px-3 pt-2.5 flex items-center gap-1 overflow-x-auto shrink-0 pb-1">
@@ -696,18 +727,38 @@ export function AssetSidebar({
           </>
         )}
 
-        {/* TRANSITIONS TAB */}
+        {/* TRANSITIONS TAB (110+ Searchable Studio Transitions) */}
         {activeTab === "transitions" && (
           <>
-            <div className="px-4 py-3 border-b border-[#232734]">
-              <h2 className="text-sm font-semibold text-white">Clip Transitions</h2>
-              <p className="text-[11px] text-[#8a91a6] mt-0.5">
-                {selectedTransitionClipId || selectedClipId
-                  ? "Drag onto a clip junction or click to apply"
-                  : "Apply between any two video clips"}
-              </p>
+            <div className="px-4 py-3 border-b border-[#232734] space-y-2">
+              <div>
+                <h2 className="text-sm font-semibold text-white">Transitions ({STUDIO_TRANSITIONS_LIBRARY.length})</h2>
+                <p className="text-[11px] text-[#8a91a6] mt-0.5">
+                  Drag onto a clip junction or click to apply
+                </p>
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#7e8599] absolute left-2 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={transQuery}
+                  onChange={(e) => setTransQuery(e.target.value)}
+                  placeholder="Search transitions..."
+                  className="w-full bg-[#0b0c10] border border-[#2a2f3e] focus:border-[#e85d35] rounded-md pl-7 pr-2 py-1 text-[11px] text-white outline-none"
+                />
+              </div>
+              <select
+                value={transCategory}
+                onChange={(e) => setTransCategory(e.target.value)}
+                className="w-full bg-[#1a1d26] border border-[#2a2f3e] rounded px-2 py-1 text-[11px] text-[#e6e8f0] outline-none"
+              >
+                <option value="All">All Categories ({TRANSITION_CATEGORIES.length})</option>
+                {TRANSITION_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
             </div>
-            <div className="flex-1 overflow-y-auto p-3 space-y-4">
+            <div className="flex-1 overflow-y-auto p-3 space-y-3">
               <div>
                 <div className="flex justify-between text-xs mb-1.5">
                   <span className="text-[#b8bfd2]">Duration</span>
@@ -725,7 +776,7 @@ export function AssetSidebar({
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
-                {TRANSITION_PRESETS.map((preset) => (
+                {filteredTransitions.map((preset) => (
                   <button
                     key={preset.id}
                     draggable
@@ -737,13 +788,13 @@ export function AssetSidebar({
                       })
                     }
                     onClick={() => onApplyTransition(preset.id, transDuration, false)}
-                    className="group p-2.5 rounded-lg bg-[#181b24] hover:bg-[#1f232e] border border-[#262a36] hover:border-[#e85d35] text-left transition-colors cursor-grab active:cursor-grabbing"
+                    className="group p-2 rounded-lg bg-[#181b24] hover:bg-[#1f232e] border border-[#262a36] hover:border-[#e85d35] text-left transition-colors cursor-grab active:cursor-grabbing"
                   >
                     <div className="flex items-center justify-between mb-1">
-                      <ArrowLeftRight className="w-3.5 h-3.5 text-[#e85d35]" />
-                      <span className="text-[10px] text-[#7e8599]">{preset.category}</span>
+                      <ArrowLeftRight className="w-3 h-3 text-[#e85d35]" />
+                      <span className="text-[9px] text-[#7e8599]">{preset.category}</span>
                     </div>
-                    <div className="text-xs font-medium text-[#e6e8f0] truncate">{preset.label}</div>
+                    <div className="text-[11px] font-medium text-[#e6e8f0] truncate">{preset.label}</div>
                   </button>
                 ))}
               </div>
@@ -978,6 +1029,15 @@ export function AssetSidebar({
             </div>
 
             <div className="flex-1 overflow-y-auto p-3 space-y-3">
+              {onOpenStudioHub && (
+                <button
+                  onClick={() => onOpenStudioHub("audio")}
+                  className="w-full py-2 px-3 rounded-lg bg-[#2ee6a6]/15 hover:bg-[#2ee6a6] border border-[#2ee6a6]/50 text-[#2ee6a6] hover:text-[#0b0c10] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Music className="w-3.5 h-3.5" />
+                  <span>Browse 166+ SFX & Music Library</span>
+                </button>
+              )}
               {/* Active Timeline Tracks with direct Waveform Editor launch */}
               {audioTracks.length > 0 && (
                 <div className="space-y-2 pb-3 border-b border-[#232734]">
