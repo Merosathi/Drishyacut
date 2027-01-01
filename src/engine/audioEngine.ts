@@ -1,5 +1,20 @@
-import { AudioEffectId, AudioTrackItem } from "../types/editor";
+import { AudioEffectId, AudioLaneState, AudioTrackItem } from "../types/editor";
 import { computeAudioFadeMultiplier } from "../utils/time";
+
+export function isAudioLaneAudible(
+  trackIndex: number | undefined,
+  laneStates: AudioLaneState[] | undefined,
+  globalMuted: boolean
+): boolean {
+  if (globalMuted) return false;
+  if (!laneStates || laneStates.length === 0) return true;
+  const idx = Math.max(0, trackIndex ?? 0);
+  const anySolo = laneStates.some((l) => Boolean(l?.solo));
+  const lane = laneStates[idx];
+  if (lane?.muted) return false;
+  if (anySolo && !lane?.solo) return false;
+  return true;
+}
 
 function createImpulseBuffer(ctx: BaseAudioContext, seconds = 1.6, decay = 2.6): AudioBuffer {
   const rate = ctx.sampleRate;
@@ -278,7 +293,8 @@ export class LiveAudioEngine {
     tracks: AudioTrackItem[],
     timelineTime: number,
     playing: boolean,
-    globalMuted: boolean
+    globalMuted: boolean,
+    laneStates?: AudioLaneState[]
   ) {
     if (playing) {
       this.unlock();
@@ -313,8 +329,9 @@ export class LiveAudioEngine {
         track.fadeCurve || "smooth"
       );
 
+      const laneAudible = isAudioLaneAudible(track.trackIndex, laneStates, globalMuted);
       const effectiveGain =
-        globalMuted || track.muted || !inside
+        !laneAudible || track.muted || !inside
           ? 0
           : Math.max(0, Math.min(2.0, (track.volume / 100) * fadeMult));
 
@@ -323,7 +340,7 @@ export class LiveAudioEngine {
         entry.el.muted = false;
         entry.el.volume = 1;
       } else {
-        entry.el.muted = globalMuted || track.muted || !inside;
+        entry.el.muted = !laneAudible || track.muted || !inside;
         entry.el.volume = Math.max(0, Math.min(1, effectiveGain));
       }
 
@@ -345,7 +362,7 @@ export class LiveAudioEngine {
           }
         }
 
-        if (playing && entry.el.paused && !globalMuted && !track.muted) {
+        if (playing && entry.el.paused && laneAudible && !track.muted) {
           entry.el.play().catch(() => undefined);
         } else if (!playing && !entry.el.paused) {
           entry.el.pause();

@@ -18,6 +18,7 @@ import {
   ExportResolution,
   ExportSpeedPreset,
   ProjectState,
+  SelectedItem,
 } from "../types/editor";
 import { computeExportDimensions } from "../data/presets";
 import {
@@ -25,7 +26,7 @@ import {
   ExportResult,
   getDefaultBitrateMbps,
 } from "../engine/videoExporter";
-import { buildSrtContent, formatShortTime } from "../utils/time";
+import { buildSrtContent, computeClipTimings, formatShortTime } from "../utils/time";
 
 interface ExportModalProps {
   isOpen: boolean;
@@ -33,7 +34,23 @@ interface ExportModalProps {
   project: ProjectState;
   totalDuration: number;
   currentTime: number;
+  selected?: SelectedItem;
   onSaveProjectJson: () => void;
+}
+
+type ExportScopeMode = "full" | "range" | "selected" | "parts";
+
+interface ExportPartItem {
+  id: string;
+  label: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+interface BatchExportEntry {
+  part: ExportPartItem;
+  result: ExportResult;
 }
 
 type ExportSectionKey = "video" | "audio" | "captions" | "effects" | "metadata" | "general";
@@ -140,6 +157,7 @@ export function ExportModal({
   project,
   totalDuration,
   currentTime,
+  selected,
   onSaveProjectJson,
 }: ExportModalProps) {
   const [fileName, setFileName] = useState(
@@ -158,6 +176,10 @@ export function ExportModal({
   const [audioChannels, setAudioChannels] = useState<1 | 2>(2);
   const [includeCaptions, setIncludeCaptions] = useState(true);
   const [authorTag, setAuthorTag] = useState("");
+  const [scopeMode, setScopeMode] = useState<ExportScopeMode>("full");
+  const [rangeStart, setRangeStart] = useState(0);
+  const [rangeEnd, setRangeEnd] = useState(Math.max(0.5, totalDuration));
+  const [selectedPartIds, setSelectedPartIds] = useState<string[]>([]);
   const [openSections, setOpenSections] = useState<Record<ExportSectionKey, boolean>>({
     video: true,
     audio: false,
@@ -171,15 +193,65 @@ export function ExportModal({
   const [progress, setProgress] = useState(0);
   const [currentSec, setCurrentSec] = useState(0);
   const [etaSec, setEtaSec] = useState(0);
+  const [batchLabel, setBatchLabel] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
   const [result, setResult] = useState<ExportResult | null>(null);
+  const [batchResults, setBatchResults] = useState<BatchExportEntry[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+
+  const clipParts = useMemo<ExportPartItem[]>(() => {
+    const timings = computeClipTimings(project.clips);
+    if (timings.length > 0) {
+      return timings.map((t, idx) => ({
+        id: t.clip.id,
+        label: `Part ${idx + 1} · ${t.clip.name}`,
+        startSec: Number(t.startTime.toFixed(2)),
+        endSec: Number(t.endTime.toFixed(2)),
+        durationSec: Number(Math.max(0.1, t.endTime - t.startTime).toFixed(2)),
+      }));
+    }
+    return project.audioTracks.map((a, idx) => ({
+      id: a.id,
+      label: `Part ${idx + 1} · ${a.name}`,
+      startSec: Number(a.startTime.toFixed(2)),
+      endSec: Number((a.startTime + a.duration).toFixed(2)),
+      durationSec: Number(Math.max(0.1, a.duration).toFixed(2)),
+    }));
+  }, [project.clips, project.audioTracks]);
+
+  const selectedBounds = useMemo(() => {
+    if (!selected) return null;
+    if (selected.kind === "clip") {
+      const timings = computeClipTimings(project.clips);
+      const found = timings.find((t) => t.clip.id === selected.id);
+      if (found) {
+        return { label: found.clip.name, start: found.startTime, end: found.endTime };
+      }
+    }
+    if (selected.kind === "audio") {
+      const found = project.audioTracks.find((a) => a.id === selected.id);
+      if (found) {
+        return { label: found.name, start: found.startTime, end: found.startTime + found.duration };
+      }
+    }
+    if (selected.kind === "layer") {
+      const found = project.layers.find((l) => l.id === selected.id);
+      if (found) {
+        return { label: found.name, start: found.startTime, end: found.startTime + found.duration };
+      }
+    }
+    return null;
+  }, [selected, project.clips, project.audioTracks, project.layers]);
 
   useEffect(() => {
     if (isOpen) {
       setFileName(project.title.trim().replace(/\s+/g, "-") || "drishyacut-export");
       setCustomWidth(project.canvasWidth || 1920);
       setCustomHeight(project.canvasHeight || 1080);
+      setRangeStart(0);
+      setRangeEnd(Number(Math.max(0.5, totalDuration).toFixed(2)));
+      setSelectedPartIds(clipParts.map((p) => p.id));
+      setBatchLabel("");
     } else {
       if (abortRef.current) {
         abortRef.current.abort();
@@ -188,8 +260,9 @@ export function ExportModal({
       setStatus("idle");
       setProgress(0);
       setErrorMsg("");
+      setBatchLabel("");
     }
-  }, [isOpen, project.title, project.canvasWidth, project.canvasHeight]);
+  }, [isOpen, project.title, project.canvasWidth, project.canvasHeight, totalDuration, clipParts]);
 
   useEffect(() => {
     setBitrateMbps(getDefaultBitrateMbps(resolution, speedPreset));
@@ -200,6 +273,12 @@ export function ExportModal({
       if (result?.url) URL.revokeObjectURL(result.url);
     };
   }, [result]);
+
+  useEffect(() => {
+    return () => {
+      batchResults.forEach((entry) => URL.revokeObjectURL(entry.result.url));
+    };
+  }, [batchResults]);
 
   const targetDims = useMemo(
     () =>
@@ -217,18 +296,43 @@ export function ExportModal({
   const isAudioOnly = activeFormatInfo.category === "audio";
   const isImageOnly = activeFormatInfo.category === "image";
 
+  const activePartsToExport = useMemo(
+    () => clipParts.filter((p) => selectedPartIds.includes(p.id)),
+    [clipParts, selectedPartIds]
+  );
+
+  const activeRange = useMemo(() => {
+    const safeTotal = Math.max(0.5, totalDuration);
+    if (scopeMode === "range") {
+      const s = Math.max(0, Math.min(safeTotal - 0.1, rangeStart));
+      const e = Math.max(s + 0.1, Math.min(safeTotal, rangeEnd));
+      return { start: s, end: e, duration: e - s };
+    }
+    if (scopeMode === "selected" && selectedBounds) {
+      const s = Math.max(0, Math.min(safeTotal - 0.1, selectedBounds.start));
+      const e = Math.max(s + 0.1, Math.min(safeTotal, selectedBounds.end));
+      return { start: s, end: e, duration: e - s };
+    }
+    if (scopeMode === "parts") {
+      const sum = activePartsToExport.reduce((acc, p) => acc + p.durationSec, 0);
+      return { start: 0, end: safeTotal, duration: Math.max(0.1, sum) };
+    }
+    return { start: 0, end: safeTotal, duration: safeTotal };
+  }, [scopeMode, totalDuration, rangeStart, rangeEnd, selectedBounds, activePartsToExport]);
+
   const estimatedSizeMb = useMemo(() => {
+    const dur = Math.max(0.5, activeRange.duration);
     if (isAudioOnly) {
       const bytesPerSec = audioSampleRate * audioChannels * 2;
-      return (bytesPerSec * Math.max(1, totalDuration)) / (1024 * 1024);
+      return (bytesPerSec * dur) / (1024 * 1024);
     }
     if (isImageOnly) {
       return format === "png" ? (targetDims.width * targetDims.height * 1.4) / (1024 * 1024) : 0.4;
     }
-    const videoBytes = (bitrateMbps * 1_000_000 * Math.max(1, totalDuration)) / 8;
-    const audioBytes = includeAudio ? (192_000 * Math.max(1, totalDuration)) / 8 : 0;
+    const videoBytes = (bitrateMbps * 1_000_000 * dur) / 8;
+    const audioBytes = includeAudio ? (192_000 * dur) / 8 : 0;
     return (videoBytes + audioBytes) / (1024 * 1024);
-  }, [isAudioOnly, isImageOnly, audioSampleRate, audioChannels, totalDuration, format, targetDims, bitrateMbps, includeAudio]);
+  }, [isAudioOnly, isImageOnly, audioSampleRate, audioChannels, activeRange.duration, format, targetDims, bitrateMbps, includeAudio]);
 
   const activeEffectsCount = useMemo(
     () => project.clips.reduce((acc, c) => acc + (c.effects?.length || 0), 0),
@@ -262,18 +366,69 @@ export function ExportModal({
       setStatus("error");
       return;
     }
+    if (scopeMode === "parts" && !isImageOnly && activePartsToExport.length === 0) {
+      setErrorMsg("Select at least one part to export.");
+      setStatus("error");
+      return;
+    }
+    if (scopeMode === "selected" && !selectedBounds) {
+      setErrorMsg("Select a clip or audio track on the timeline first, or choose Entire Sequence.");
+      setStatus("error");
+      return;
+    }
 
     if (result?.url) URL.revokeObjectURL(result.url);
+    batchResults.forEach((entry) => URL.revokeObjectURL(entry.result.url));
     setResult(null);
+    setBatchResults([]);
     setErrorMsg("");
     setProgress(0);
-    setEtaSec(isImageOnly ? 1 : Math.ceil(totalDuration));
+    setCurrentSec(0);
+    setBatchLabel("");
+    setEtaSec(isImageOnly ? 1 : Math.ceil(activeRange.duration));
     setStatus("rendering");
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
+      if (scopeMode === "parts" && !isImageOnly) {
+        const renderedList: BatchExportEntry[] = [];
+        for (let i = 0; i < activePartsToExport.length; i++) {
+          if (controller.signal.aborted) throw new Error("Export canceled.");
+          const part = activePartsToExport[i];
+          setBatchLabel(`Part ${i + 1} of ${activePartsToExport.length} · ${part.label}`);
+          const exported = await exportProjectToVideo(project, {
+            format,
+            resolution,
+            customWidth,
+            customHeight,
+            fps,
+            speedPreset,
+            bitrateMbps,
+            includeAudio,
+            audioSampleRate,
+            audioChannels,
+            includeCaptions,
+            frameTimeSec: part.startSec,
+            rangeStartSec: part.startSec,
+            rangeEndSec: part.endSec,
+            signal: controller.signal,
+            onProgress: (pct, sec, _tot, eta) => {
+              const overall = Math.round(((i + pct / 100) / activePartsToExport.length) * 100);
+              setProgress(overall);
+              setCurrentSec(sec);
+              setEtaSec(eta);
+            },
+          });
+          renderedList.push({ part, result: exported });
+        }
+        setBatchResults(renderedList);
+        if (renderedList[0]) setResult(renderedList[0].result);
+        setStatus("done");
+        return;
+      }
+
       const exported = await exportProjectToVideo(project, {
         format,
         resolution,
@@ -286,7 +441,9 @@ export function ExportModal({
         audioSampleRate,
         audioChannels,
         includeCaptions,
-        frameTimeSec: currentTime,
+        frameTimeSec: scopeMode === "range" ? activeRange.start : currentTime,
+        rangeStartSec: scopeMode === "full" ? undefined : activeRange.start,
+        rangeEndSec: scopeMode === "full" ? undefined : activeRange.end,
         signal: controller.signal,
         onProgress: (pct, sec, _tot, eta) => {
           setProgress(pct);
@@ -301,17 +458,37 @@ export function ExportModal({
       setStatus("error");
     } finally {
       abortRef.current = null;
+      setBatchLabel("");
     }
+  };
+
+  const triggerDownload = (url: string, name: string) => {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
   };
 
   const handleDownloadResult = () => {
     if (!result) return;
-    const a = document.createElement("a");
     const safeName = (fileName || project.title).trim().replace(/[^\w\-]+/g, "-") || "drishyacut-export";
-    const suffix = isAudioOnly ? "audio" : `${targetDims.width}x${targetDims.height}`;
-    a.href = result.url;
-    a.download = `${safeName}-${suffix}.${result.extension}`;
-    a.click();
+    const suffix = isAudioOnly
+      ? "audio"
+      : scopeMode === "range"
+      ? `range-${Math.round(activeRange.start)}s-${Math.round(activeRange.end)}s`
+      : scopeMode === "selected"
+      ? "selected-clip"
+      : `${targetDims.width}x${targetDims.height}`;
+    triggerDownload(result.url, `${safeName}-${suffix}.${result.extension}`);
+  };
+
+  const handleDownloadBatchAll = () => {
+    const safeName = (fileName || project.title).trim().replace(/[^\w\-]+/g, "-") || "drishyacut-export";
+    batchResults.forEach((entry, idx) => {
+      window.setTimeout(() => {
+        triggerDownload(entry.result.url, `${safeName}-part-${idx + 1}.${entry.result.extension}`);
+      }, idx * 280);
+    });
   };
 
   const handleDownloadSrt = () => {
@@ -452,9 +629,21 @@ export function ExportModal({
                     </div>
                   )}
                   <div className="flex justify-between gap-2">
+                    <span className="text-[#7e8599]">Scope</span>
+                    <span className="text-[#d2d6e3]">
+                      {scopeMode === "full"
+                        ? "Entire Sequence"
+                        : scopeMode === "range"
+                        ? "Custom Range"
+                        : scopeMode === "selected"
+                        ? "Selected Clip"
+                        : `${activePartsToExport.length} Parts`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
                     <span className="text-[#7e8599]">Duration</span>
                     <span className="text-[#d2d6e3]">
-                      {isImageOnly ? `Frame @ ${formatShortTime(currentTime)}` : formatShortTime(totalDuration)}
+                      {isImageOnly ? `Frame @ ${formatShortTime(currentTime)}` : formatShortTime(activeRange.duration)}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2 pt-1 border-t border-[#232734]">
@@ -545,6 +734,191 @@ export function ExportModal({
                     </select>
                   </div>
                 </div>
+
+                {/* Export Scope / Range / Part-by-Part Selector */}
+                {!isImageOnly && (
+                  <div className="rounded-lg border border-[#232734] bg-[#161922] p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold tracking-wide text-[#e6e8f0]">
+                        EXPORT RANGE
+                      </span>
+                      <span className="text-[10px] font-mono text-[#7cc4f0]">
+                        {formatShortTime(activeRange.duration)}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          ["full", "Full Video"],
+                          ["range", "Custom Range"],
+                          ["selected", "Selected Clip"],
+                          ["parts", "Select Parts"],
+                        ] as const
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          onClick={() => {
+                            setScopeMode(mode);
+                            if (mode === "selected" && selectedBounds) {
+                              setRangeStart(Number(selectedBounds.start.toFixed(2)));
+                              setRangeEnd(Number(selectedBounds.end.toFixed(2)));
+                            }
+                          }}
+                          className={`py-1.5 px-2 rounded text-[11px] font-medium border cursor-pointer transition-colors ${
+                            scopeMode === mode
+                              ? "bg-[#1c384f] border-[#5fb3e8] text-white"
+                              : "bg-[#11131a] border-[#262a36] text-[#9ea5b8] hover:text-white"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {scopeMode === "range" && (
+                      <div className="space-y-2 pt-1">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[10px] text-[#8a91a6]">Start (In)</span>
+                              <button
+                                onClick={() => setRangeStart(Number(Math.min(currentTime, rangeEnd - 0.2).toFixed(2)))}
+                                className="text-[9px] text-[#7cc4f0] hover:underline cursor-pointer"
+                              >
+                                Set Playhead
+                              </button>
+                            </div>
+                            <input
+                              type="number"
+                              min={0}
+                              max={Math.max(0.1, rangeEnd - 0.1)}
+                              step={0.1}
+                              value={rangeStart}
+                              onChange={(e) => setRangeStart(Math.max(0, Math.min(rangeEnd - 0.1, Number(e.target.value) || 0)))}
+                              className="w-full bg-[#0e1118] border border-[#2c3345] focus:border-[#5fb3e8] rounded px-2 py-1 text-xs font-mono text-white outline-none"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[10px] text-[#8a91a6]">End (Out)</span>
+                              <button
+                                onClick={() => setRangeEnd(Number(Math.max(currentTime, rangeStart + 0.2).toFixed(2)))}
+                                className="text-[9px] text-[#7cc4f0] hover:underline cursor-pointer"
+                              >
+                                Set Playhead
+                              </button>
+                            </div>
+                            <input
+                              type="number"
+                              min={rangeStart + 0.1}
+                              max={Math.max(0.5, totalDuration)}
+                              step={0.1}
+                              value={rangeEnd}
+                              onChange={(e) => setRangeEnd(Math.max(rangeStart + 0.1, Math.min(totalDuration, Number(e.target.value) || totalDuration)))}
+                              className="w-full bg-[#0e1118] border border-[#2c3345] focus:border-[#5fb3e8] rounded px-2 py-1 text-xs font-mono text-white outline-none"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(0.5, totalDuration)}
+                            step={0.1}
+                            value={rangeStart}
+                            onChange={(e) => setRangeStart(Math.min(rangeEnd - 0.1, parseFloat(e.target.value)))}
+                            className="studio-slider w-full"
+                          />
+                          <input
+                            type="range"
+                            min={0}
+                            max={Math.max(0.5, totalDuration)}
+                            step={0.1}
+                            value={rangeEnd}
+                            onChange={(e) => setRangeEnd(Math.max(rangeStart + 0.1, parseFloat(e.target.value)))}
+                            className="studio-slider w-full"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {scopeMode === "selected" && (
+                      <div className="text-[11px] bg-[#10131a] border border-[#242a38] rounded px-2.5 py-2 text-[#b6bfd4]">
+                        {selectedBounds ? (
+                          <span>
+                            Selected: <strong className="text-white">{selectedBounds.label}</strong>{" "}
+                            <span className="font-mono text-[#7cc4f0]">
+                              ({formatShortTime(selectedBounds.start)} – {formatShortTime(selectedBounds.end)})
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-[#e6bd70]">
+                            No clip or audio track is currently selected on the timeline.
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {scopeMode === "parts" && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-[10px]">
+                          <span className="text-[#8a91a6]">
+                            Select parts to export separately ({activePartsToExport.length}/{clipParts.length})
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              onClick={() => setSelectedPartIds(clipParts.map((p) => p.id))}
+                              className="text-[#7cc4f0] hover:underline cursor-pointer"
+                            >
+                              Select All
+                            </button>
+                            <button
+                              onClick={() => setSelectedPartIds([])}
+                              className="text-[#8a91a6] hover:text-white cursor-pointer"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                        <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                          {clipParts.map((part) => {
+                            const checked = selectedPartIds.includes(part.id);
+                            return (
+                              <label
+                                key={part.id}
+                                className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border text-[11px] cursor-pointer transition-colors ${
+                                  checked
+                                    ? "bg-[#162938] border-[#3a7ca5] text-white"
+                                    : "bg-[#10131a] border-[#232836] text-[#9ea5b8]"
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={() =>
+                                      setSelectedPartIds((prev) =>
+                                        prev.includes(part.id)
+                                          ? prev.filter((id) => id !== part.id)
+                                          : [...prev, part.id]
+                                      )
+                                    }
+                                    className="accent-[#5fb3e8]"
+                                  />
+                                  <span className="truncate">{part.label}</span>
+                                </span>
+                                <span className="font-mono text-[10px] text-[#7cc4f0] shrink-0">
+                                  {formatShortTime(part.startSec)}–{formatShortTime(part.endSec)}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Collapsible Accordion Sections */}
                 <div className="space-y-1.5">
@@ -898,7 +1272,11 @@ export function ExportModal({
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>
-                      Export {isAudioOnly ? "WAV" : isImageOnly ? format.toUpperCase() : resolution.toUpperCase()}
+                      {scopeMode === "parts" && !isImageOnly
+                        ? `Export ${activePartsToExport.length} Part${activePartsToExport.length === 1 ? "" : "s"}`
+                        : scopeMode === "range"
+                        ? "Export Range"
+                        : `Export ${isAudioOnly ? "WAV" : isImageOnly ? format.toUpperCase() : resolution.toUpperCase()}`}
                     </span>
                   </button>
                 </div>
@@ -910,10 +1288,10 @@ export function ExportModal({
         {/* Rendering Progress View */}
         {status === "rendering" && (
           <div className="p-8 space-y-5 text-center">
-            <Loader2 className="w-9 h-9 text-[#38bdf8] animate-spin mx-auto" />
+            <Loader2 className="w-9 h-9 text-[#5fb3e8] animate-spin mx-auto" />
             <div>
               <h3 className="text-base font-semibold text-white">
-                Exporting {activeFormatInfo.label}{!isAudioOnly ? ` (${targetDims.width}×${targetDims.height})` : ""}...
+                Exporting {batchLabel || `${activeFormatInfo.label}${!isAudioOnly ? ` (${targetDims.width}×${targetDims.height})` : ""}`}...
               </h3>
               <p className="text-xs text-[#9096a8] mt-1 font-mono">
                 {isAudioOnly
@@ -926,12 +1304,12 @@ export function ExportModal({
             <div className="max-w-md mx-auto space-y-2">
               <div className="w-full h-2.5 bg-[#202430] rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-[#38bdf8] transition-all duration-150"
+                  className="h-full bg-[#5fb3e8] transition-all duration-150"
                   style={{ width: `${progress}%` }}
                 />
               </div>
               <div className="flex justify-between text-xs font-mono text-[#9ea5b8]">
-                <span>{formatShortTime(currentSec)} / {formatShortTime(totalDuration)}</span>
+                <span>{formatShortTime(currentSec)} / {formatShortTime(activeRange.duration)}</span>
                 <span className="text-white font-semibold">{progress}%</span>
               </div>
             </div>
@@ -945,7 +1323,63 @@ export function ExportModal({
         )}
 
         {/* Completed View */}
-        {status === "done" && result && (
+        {status === "done" && batchResults.length > 0 && (
+          <div className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-emerald-400 text-sm font-medium">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Exported {batchResults.length} separate part{batchResults.length === 1 ? "" : "s"}!</span>
+              </div>
+              <span className="text-xs font-mono text-[#9ea5b8]">
+                .{batchResults[0].result.extension.toUpperCase()}
+              </span>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+              {batchResults.map((entry, idx) => (
+                <div
+                  key={entry.part.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-[#161922] border border-[#262b3a]"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-white truncate">{entry.part.label}</div>
+                    <div className="text-[10px] font-mono text-[#8a91a6]">
+                      {formatShortTime(entry.part.startSec)}–{formatShortTime(entry.part.endSec)} · {formatBytes(entry.result.sizeBytes)}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      const safeName = (fileName || project.title).trim().replace(/[^\w\-]+/g, "-") || "drishyacut-export";
+                      triggerDownload(entry.result.url, `${safeName}-part-${idx + 1}.${entry.result.extension}`);
+                    }}
+                    className="px-3 py-1.5 rounded bg-[#256fa8] hover:bg-[#2f84c4] text-white text-[11px] font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Download</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2.5 justify-end">
+              <button
+                onClick={() => setStatus("idle")}
+                className="py-2.5 px-4 rounded-lg bg-[#1a1d26] hover:bg-[#232836] border border-[#2a2f3e] text-xs font-medium text-white cursor-pointer"
+              >
+                Back to Settings
+              </button>
+              <button
+                onClick={handleDownloadBatchAll}
+                className="py-2.5 px-5 rounded-lg bg-[#e85d35] hover:bg-[#f26c44] text-white text-sm font-semibold flex items-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download All ({batchResults.length})</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {status === "done" && batchResults.length === 0 && result && (
           <div className="p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-emerald-400 text-sm font-medium">

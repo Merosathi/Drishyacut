@@ -13,7 +13,7 @@ import {
   getOrLoadVideo,
   renderFrame,
 } from "./canvasRenderer";
-import { buildAudioEffectChain } from "./audioEngine";
+import { buildAudioEffectChain, isAudioLaneAudible } from "./audioEngine";
 
 export interface ExportOptions {
   format: ExportFormat;
@@ -28,6 +28,8 @@ export interface ExportOptions {
   audioChannels?: 1 | 2;
   includeCaptions?: boolean;
   frameTimeSec?: number;
+  rangeStartSec?: number;
+  rangeEndSec?: number;
   onProgress: (percent: number, currentSec: number, totalSec: number, etaSec: number) => void;
   signal?: AbortSignal;
 }
@@ -205,21 +207,31 @@ async function exportProjectToWav(
   options: ExportOptions
 ): Promise<ExportResult> {
   const startWall = performance.now();
-  const totalDuration = Math.max(
+  const fullDuration = Math.max(
     1,
     computeTotalDuration(project.clips, project.texts, project.audioTracks)
   );
+  const rangeStart = Math.max(0, Math.min(fullDuration - 0.1, options.rangeStartSec ?? 0));
+  const rangeEnd = Math.max(rangeStart + 0.1, Math.min(fullDuration, options.rangeEndSec ?? fullDuration));
+  const exportDuration = rangeEnd - rangeStart;
   const sampleRate = options.audioSampleRate ?? 48000;
   const channels = options.audioChannels ?? 2;
-  const offlineLen = Math.ceil(totalDuration * sampleRate);
+  const offlineLen = Math.ceil(exportDuration * sampleRate);
   const offlineCtx = new OfflineAudioContext(channels, offlineLen, sampleRate);
 
-  const activeTracks = project.audioTracks.filter((a) => !a.muted && a.volume > 0);
+  const activeTracks = project.audioTracks.filter(
+    (a) =>
+      !a.muted &&
+      a.volume > 0 &&
+      isAudioLaneAudible(a.trackIndex, project.audioLaneStates, Boolean(project.trackControls?.audioMuted)) &&
+      a.startTime + a.duration > rangeStart &&
+      a.startTime < rangeEnd
+  );
   if (activeTracks.length === 0) {
-    throw new Error("No active audio tracks found on timeline. Add or unmute audio before exporting WAV.");
+    throw new Error("No audible audio tracks found in the selected range. Unmute a track or adjust range.");
   }
 
-  options.onProgress(20, 0, totalDuration, 2);
+  options.onProgress(20, 0, exportDuration, 2);
 
   for (let i = 0; i < activeTracks.length; i++) {
     const track = activeTracks[i];
@@ -229,7 +241,8 @@ async function exportProjectToWav(
       const decoded = await offlineCtx.decodeAudioData(arr.slice(0));
       const srcNode = offlineCtx.createBufferSource();
       srcNode.buffer = decoded;
-      srcNode.playbackRate.value = track.speed || 1;
+      const speed = track.speed || 1;
+      srcNode.playbackRate.value = speed;
 
       const chain = buildAudioEffectChain(
         offlineCtx,
@@ -238,32 +251,35 @@ async function exportProjectToWav(
       );
       const gain = offlineCtx.createGain();
       const vol = Math.max(0, Math.min(2.0, track.volume / 100));
-      const startAt = Math.max(0, track.startTime);
-      const dur = Math.max(0.05, track.duration);
-      const fi = Math.max(0, Math.min(track.fadeIn || 0, dur * 0.8));
-      const fo = Math.max(0, Math.min(track.fadeOut || 0, dur * 0.8));
+      const clipStart = Math.max(track.startTime, rangeStart);
+      const clipEnd = Math.min(track.startTime + Math.max(0.05, track.duration), rangeEnd);
+      const destStart = Math.max(0, clipStart - rangeStart);
+      const playDur = Math.max(0.05, clipEnd - clipStart);
+      const offsetInSource = Math.max(0, (track.trimStart || 0) + (clipStart - track.startTime) * speed);
+      const fi = Math.max(0, Math.min(track.fadeIn || 0, playDur * 0.8));
+      const fo = Math.max(0, Math.min(track.fadeOut || 0, playDur * 0.8));
 
-      gain.gain.setValueAtTime(fi > 0.02 ? 0.0001 : vol, startAt);
-      if (fi > 0.02) gain.gain.linearRampToValueAtTime(vol, startAt + fi);
+      gain.gain.setValueAtTime(fi > 0.02 ? 0.0001 : vol, destStart);
+      if (fi > 0.02) gain.gain.linearRampToValueAtTime(vol, destStart + fi);
       if (fo > 0.02) {
-        gain.gain.setValueAtTime(vol, Math.max(startAt + fi, startAt + dur - fo));
-        gain.gain.linearRampToValueAtTime(0.0001, startAt + dur);
+        gain.gain.setValueAtTime(vol, Math.max(destStart + fi, destStart + playDur - fo));
+        gain.gain.linearRampToValueAtTime(0.0001, destStart + playDur);
       }
 
       srcNode.connect(chain.input);
       chain.output.connect(gain);
       gain.connect(offlineCtx.destination);
-      srcNode.start(startAt, Math.max(0, track.trimStart || 0), dur);
+      srcNode.start(destStart, offsetInSource, playDur * speed);
     } catch {
       // skip invalid track gracefully
     }
-    options.onProgress(20 + Math.round(((i + 1) / activeTracks.length) * 40), 0, totalDuration, 1);
+    options.onProgress(20 + Math.round(((i + 1) / activeTracks.length) * 40), 0, exportDuration, 1);
   }
 
   const rendered = await offlineCtx.startRendering();
-  options.onProgress(90, totalDuration, totalDuration, 0);
+  options.onProgress(90, exportDuration, exportDuration, 0);
   const blob = encodeAudioBufferToWav(rendered, channels);
-  options.onProgress(100, totalDuration, totalDuration, 0);
+  options.onProgress(100, exportDuration, exportDuration, 0);
 
   return {
     blob,
@@ -271,7 +287,7 @@ async function exportProjectToWav(
     mimeType: "audio/wav",
     extension: "wav",
     sizeBytes: blob.size,
-    durationSec: totalDuration,
+    durationSec: exportDuration,
     width: 0,
     height: 0,
     renderSeconds: (performance.now() - startWall) / 1000,
@@ -403,7 +419,10 @@ export async function exportProjectToVideo(
   const { width, height } = dims;
   const baseDuration = computeTotalDuration(project.clips, project.texts, project.audioTracks);
   const maxLayerEnd = (project.layers || []).reduce((m, l) => Math.max(m, l.startTime + l.duration), 0);
-  const totalDuration = Math.max(baseDuration, maxLayerEnd);
+  const fullDuration = Math.max(baseDuration, maxLayerEnd, 0.5);
+  const rangeStart = Math.max(0, Math.min(fullDuration - 0.1, options.rangeStartSec ?? 0));
+  const rangeEnd = Math.max(rangeStart + 0.1, Math.min(fullDuration, options.rangeEndSec ?? fullDuration));
+  const exportDuration = rangeEnd - rangeStart;
 
   const canvas = document.createElement("canvas");
   canvas.width = width;
@@ -424,14 +443,18 @@ export async function exportProjectToVideo(
   const cache = await preloadProjectMedia(project);
   const timings = computeClipTimings(project.clips);
 
-  // Pre-seek initial videos to their starting frames BEFORE recording starts
+  // Pre-seek initial videos to their exact frames at rangeStart BEFORE recording starts
   await Promise.all(
     timings.map(async (timing) => {
       if (timing.clip.type !== "video") return;
       const vid = cache.videos.get(timing.clip.url);
       if (!vid) return;
       vid.muted = true;
-      await seekVideoAndWait(vid, timing.clip.trimStart || 0);
+      const localOffset =
+        rangeStart >= timing.startTime && rangeStart <= timing.endTime
+          ? (rangeStart - timing.startTime) * (timing.clip.speed || 1)
+          : 0;
+      await seekVideoAndWait(vid, (timing.clip.trimStart || 0) + localOffset);
     })
   );
   for (const layer of project.layers || []) {
@@ -439,7 +462,11 @@ export async function exportProjectToVideo(
     const vid = cache.videos.get(layer.url);
     if (vid) {
       vid.muted = true;
-      await seekVideoAndWait(vid, layer.trimStart || 0);
+      const localOffset =
+        rangeStart >= layer.startTime && rangeStart <= layer.startTime + layer.duration
+          ? rangeStart - layer.startTime
+          : 0;
+      await seekVideoAndWait(vid, (layer.trimStart || 0) + localOffset);
     }
   }
 
@@ -454,7 +481,14 @@ export async function exportProjectToVideo(
   let audioCtx: AudioContext | null = null;
   const audioSources: AudioBufferSourceNode[] = [];
   const shouldIncludeAudio = options.includeAudio !== false && !project.trackControls?.audioMuted;
-  const activeAudioTracks = project.audioTracks.filter((a) => !a.muted && a.volume > 0);
+  const activeAudioTracks = project.audioTracks.filter(
+    (a) =>
+      !a.muted &&
+      a.volume > 0 &&
+      isAudioLaneAudible(a.trackIndex, project.audioLaneStates, Boolean(project.trackControls?.audioMuted)) &&
+      a.startTime + a.duration > rangeStart &&
+      a.startTime < rangeEnd
+  );
 
   if (shouldIncludeAudio && activeAudioTracks.length > 0) {
     try {
@@ -494,14 +528,19 @@ export async function exportProjectToVideo(
             __startTime: number;
             __duration: number;
             __trimStart: number;
+            __speed: number;
             __fadeIn: number;
             __fadeOut: number;
             __volume: number;
             __gainNode: GainNode;
           };
-          meta.__startTime = track.startTime;
-          meta.__duration = track.duration;
-          meta.__trimStart = track.trimStart || 0;
+          const speed = track.speed || 1;
+          const clipStart = Math.max(track.startTime, rangeStart);
+          const clipEnd = Math.min(track.startTime + Math.max(0.05, track.duration), rangeEnd);
+          meta.__startTime = Math.max(0, clipStart - rangeStart);
+          meta.__duration = Math.max(0.05, clipEnd - clipStart);
+          meta.__trimStart = Math.max(0, (track.trimStart || 0) + (clipStart - track.startTime) * speed);
+          meta.__speed = speed;
           meta.__fadeIn = track.fadeIn || 0;
           meta.__fadeOut = track.fadeOut || 0;
           meta.__volume = vol;
@@ -573,7 +612,7 @@ export async function exportProjectToVideo(
         mimeType,
         extension,
         sizeBytes: blob.size,
-        durationSec: totalDuration,
+        durationSec: exportDuration,
         width,
         height,
         renderSeconds,
@@ -586,12 +625,12 @@ export async function exportProjectToVideo(
     };
   });
 
-  // Paint initial frame cleanly at t = 0
+  // Paint initial frame cleanly at rangeStart
   renderFrame({
     ctx,
     width,
     height,
-    currentTime: 0,
+    currentTime: rangeStart,
     clips: project.clips,
     layers: project.layers || [],
     texts: exportTexts,
@@ -615,6 +654,7 @@ export async function exportProjectToVideo(
         __startTime: number;
         __duration: number;
         __trimStart: number;
+        __speed: number;
         __fadeIn: number;
         __fadeOut: number;
         __volume: number;
@@ -636,7 +676,7 @@ export async function exportProjectToVideo(
         g.setValueAtTime(meta.__volume, Math.max(startAt + fi, startAt + dur - fo));
         g.linearRampToValueAtTime(0.0001, startAt + dur);
       }
-      srcNode.start(startAt, Math.max(0, meta.__trimStart), dur);
+      srcNode.start(startAt, Math.max(0, meta.__trimStart), dur * (meta.__speed || 1));
     }
   }
 
@@ -718,8 +758,8 @@ export async function exportProjectToVideo(
     });
   };
 
-  // Start initial active videos immediately
-  syncActiveVideos(0);
+  // Start initial active videos immediately at rangeStart
+  syncActiveVideos(rangeStart);
 
   const startWallTime = performance.now();
   const frameIntervalSec = 1 / options.fps;
@@ -751,12 +791,13 @@ export async function exportProjectToVideo(
       const elapsedSec = audioCtx && audioCtx.state === "running"
         ? Math.max(0, audioCtx.currentTime - baseCtxTime)
         : (now - startWallTime) / 1000;
-      const t = Math.min(totalDuration, elapsedSec);
+      const t = Math.min(rangeEnd, rangeStart + elapsedSec);
+      const localElapsed = Math.min(exportDuration, elapsedSec);
 
       syncActiveVideos(t);
 
-      const frameIdx = Math.floor(t / frameIntervalSec);
-      if (frameIdx > lastRenderedFrameIdx || t >= totalDuration) {
+      const frameIdx = Math.floor(localElapsed / frameIntervalSec);
+      if (frameIdx > lastRenderedFrameIdx || localElapsed >= exportDuration) {
         lastRenderedFrameIdx = frameIdx;
 
         renderFrame({
@@ -780,15 +821,15 @@ export async function exportProjectToVideo(
         }
       }
 
-      if (now - lastProgressReport > 110 || t >= totalDuration) {
+      if (now - lastProgressReport > 110 || localElapsed >= exportDuration) {
         lastProgressReport = now;
-        const pct = Math.min(99, Math.round((t / totalDuration) * 100));
-        const etaSec = Math.max(0, Math.ceil(totalDuration - t));
-        options.onProgress(pct, t, totalDuration, etaSec);
+        const pct = Math.min(99, Math.round((localElapsed / exportDuration) * 100));
+        const etaSec = Math.max(0, Math.ceil(exportDuration - localElapsed));
+        options.onProgress(pct, localElapsed, exportDuration, etaSec);
       }
 
-      if (elapsedSec >= totalDuration + 0.06) {
-        options.onProgress(100, totalDuration, totalDuration, 0);
+      if (elapsedSec >= exportDuration + 0.06) {
+        options.onProgress(100, exportDuration, exportDuration, 0);
         cleanupAndStop();
         return;
       }

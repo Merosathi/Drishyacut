@@ -345,6 +345,12 @@ export type AudioEffectId =
 
 export type AudioFadeCurve = "linear" | "smooth" | "exponential";
 
+export interface AudioLaneState {
+  muted: boolean;
+  solo: boolean;
+  locked: boolean;
+}
+
 export interface AudioTrackItem {
   id: string;
   assetId: string;
@@ -356,6 +362,7 @@ export interface AudioTrackItem {
   sourceDuration: number;
   volume: number; // 0 - 200 (with Web Audio Gain boost)
   muted: boolean;
+  trackIndex?: number; // 0 = A1, 1 = A2, 2 = A3, ...
   speed?: number; // 0.5 - 2.0
   fadeIn: number; // seconds
   fadeOut: number; // seconds
@@ -396,6 +403,8 @@ export interface ProjectState {
   layers: LayerItem[];
   texts: TextOverlay[];
   audioTracks: AudioTrackItem[];
+  audioLaneCount?: number;
+  audioLaneStates?: AudioLaneState[];
   markers: TimelineMarker[];
   trackControls: TrackControls;
   mediaLibrary: MediaAsset[];

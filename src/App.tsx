@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AudioLaneState,
   AudioTrackItem,
   CanvasPresetId,
   ColorAdjustments,
@@ -94,6 +95,7 @@ function normalizeAudio(track: AudioTrackItem): AudioTrackItem {
   return {
     ...track,
     trimStart: track.trimStart ?? 0,
+    trackIndex: Math.max(0, track.trackIndex ?? 0),
     speed: track.speed ?? 1,
     fadeIn: track.fadeIn ?? 0,
     fadeOut: track.fadeOut ?? 0,
@@ -104,12 +106,42 @@ function normalizeAudio(track: AudioTrackItem): AudioTrackItem {
   };
 }
 
+function findFreeAudioLane(
+  existing: AudioTrackItem[],
+  startTime: number,
+  duration: number
+): number {
+  const end = startTime + Math.max(0.1, duration);
+  let lane = 0;
+  while (lane < 12) {
+    const overlaps = existing.some((tr) => {
+      if (Math.max(0, tr.trackIndex ?? 0) !== lane) return false;
+      return tr.startTime < end - 0.05 && tr.startTime + tr.duration > startTime + 0.05;
+    });
+    if (!overlaps) return lane;
+    lane += 1;
+  }
+  return lane;
+}
+
 function normalizeProject(parsed: ProjectState): ProjectState {
   const fallback = createInitialProject();
   const validMedia = (parsed.mediaLibrary || []).filter((m) => !m.url.startsWith("blob:"));
   const validClips = (parsed.clips || []).filter((c) => !c.url.startsWith("blob:")).map(normalizeClip);
   const validLayers = (parsed.layers || []).filter((l) => !l.url.startsWith("blob:")).map(normalizeLayer);
   const validAudio = (parsed.audioTracks || []).filter((a) => !a.url.startsWith("blob:")).map(normalizeAudio);
+  const maxUsedLane = validAudio.reduce((m, t) => Math.max(m, t.trackIndex ?? 0), 0);
+  const laneCount = Math.max(2, parsed.audioLaneCount ?? 2, maxUsedLane + 1);
+  const laneStates: AudioLaneState[] = Array.isArray(parsed.audioLaneStates)
+    ? parsed.audioLaneStates.map((l) => ({
+        muted: Boolean(l?.muted),
+        solo: Boolean(l?.solo),
+        locked: Boolean(l?.locked),
+      }))
+    : [];
+  while (laneStates.length < laneCount) {
+    laneStates.push({ muted: false, solo: false, locked: false });
+  }
   const preset = CANVAS_PRESETS.find((p) => p.id === parsed.canvasPreset);
 
   return {
@@ -124,6 +156,8 @@ function normalizeProject(parsed: ProjectState): ProjectState {
     markers: Array.isArray(parsed.markers) ? parsed.markers : fallback.markers,
     trackControls: { ...DEFAULT_TRACK_CONTROLS, ...(parsed.trackControls || {}) },
     audioTracks: validAudio,
+    audioLaneCount: laneCount,
+    audioLaneStates: laneStates,
   };
 }
 
@@ -395,10 +429,16 @@ export default function App() {
         }
       }
 
-      // Sync Audio Track via Web Audio LiveAudioEngine (supports 0-200% boost, fades & DSP effects)
-      audioEngineRef.current?.sync(project.audioTracks, time, playing, globalAudioMuted);
+      // Sync Audio Track via Web Audio LiveAudioEngine (supports multi-layer Mute/Solo, 0-200% boost, fades & DSP effects)
+      audioEngineRef.current?.sync(
+        project.audioTracks,
+        time,
+        playing,
+        globalAudioMuted,
+        project.audioLaneStates
+      );
     },
-    [project.clips, project.layers, project.audioTracks, project.trackControls.audioMuted, isMuted, bumpRender]
+    [project.clips, project.layers, project.audioTracks, project.audioLaneStates, project.trackControls.audioMuted, isMuted, bumpRender]
   );
 
   // Always keep latest syncMediaElements accessible inside rAF playback loop (fixes stale closure bug!)
@@ -679,12 +719,18 @@ export default function App() {
           waveform: audioInfo.waveform,
           waveformR: audioInfo.waveformR,
         };
-        commitProject((prev) => ({
-          ...prev,
-          // Mute the <video> element once its audio lives on the editable Audio track to avoid double echo
-          clips: prev.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)),
-          audioTracks: [...prev.audioTracks, linkedAudio],
-        }), false);
+        commitProject((prev) => {
+          const freeLane = findFreeAudioLane(prev.audioTracks, clipStart, asset.duration);
+          const nextAudio: AudioTrackItem = { ...linkedAudio, trackIndex: freeLane };
+          const nextLaneCount = Math.max(2, prev.audioLaneCount ?? 2, freeLane + 1);
+          return {
+            ...prev,
+            // Mute the <video> element once its audio lives on the editable Audio track to avoid double echo
+            clips: prev.clips.map((c) => (c.id === clipId ? { ...c, muted: true } : c)),
+            audioTracks: [...prev.audioTracks, nextAudio],
+            audioLaneCount: nextLaneCount,
+          };
+        }, false);
         showToast(`Added "${asset.name}" with embedded audio`);
         return;
       }
@@ -732,29 +778,45 @@ export default function App() {
 
   const handleAddAudioAsset = (asset: MediaAsset) => {
     audioEngineRef.current?.unlock();
-    const newTrack: AudioTrackItem = {
-      id: uid("track"),
-      assetId: asset.id,
-      name: asset.name,
-      url: asset.url,
-      startTime: Number(currentTime.toFixed(2)),
-      duration: asset.duration,
-      trimStart: 0,
-      sourceDuration: asset.duration,
-      volume: 100,
-      muted: false,
-      speed: 1,
-      fadeIn: 0,
-      fadeOut: 0,
-      fadeCurve: "smooth",
-      effect: "none",
-      effectIntensity: 65,
-      waveform: asset.waveform || [],
-      waveformR: asset.waveformR,
-    };
-    commitProject((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, newTrack] }));
-    setSelected({ kind: "audio", id: newTrack.id });
-    showToast(`Added audio "${asset.name}"`);
+    const startAt = Number(currentTime.toFixed(2));
+    const newId = uid("track");
+    const chosenLane = findFreeAudioLane(projectRef.current.audioTracks, startAt, asset.duration);
+    commitProject((prev) => {
+      const newTrack: AudioTrackItem = {
+        id: newId,
+        assetId: asset.id,
+        name: asset.name,
+        url: asset.url,
+        startTime: startAt,
+        duration: asset.duration,
+        trimStart: 0,
+        sourceDuration: asset.duration,
+        volume: 100,
+        muted: false,
+        trackIndex: chosenLane,
+        speed: 1,
+        fadeIn: 0,
+        fadeOut: 0,
+        fadeCurve: "smooth",
+        effect: "none",
+        effectIntensity: 65,
+        waveform: asset.waveform || [],
+        waveformR: asset.waveformR,
+      };
+      const nextLaneCount = Math.max(2, prev.audioLaneCount ?? 2, chosenLane + 1);
+      const nextStates = [...(prev.audioLaneStates || [])];
+      while (nextStates.length < nextLaneCount) {
+        nextStates.push({ muted: false, solo: false, locked: false });
+      }
+      return {
+        ...prev,
+        audioTracks: [...prev.audioTracks, newTrack],
+        audioLaneCount: nextLaneCount,
+        audioLaneStates: nextStates,
+      };
+    });
+    setSelected({ kind: "audio", id: newId });
+    showToast(`Added "${asset.name}" to A${chosenLane + 1}`);
   };
 
   const handleAddEffectToClip = useCallback(
@@ -979,14 +1041,28 @@ export default function App() {
   const handleDuplicateAudio = useCallback((id: string) => {
     const track = project.audioTracks.find((a) => a.id === id);
     if (!track) return;
-    const dup: AudioTrackItem = {
-      ...track,
-      id: uid("track"),
-      startTime: Number((track.startTime + 0.5).toFixed(2)),
-    };
-    commitProject((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, dup] }));
-    setSelected({ kind: "audio", id: dup.id });
-    showToast("Duplicated audio track");
+    const newId = uid("track");
+    const chosenLane = findFreeAudioLane(projectRef.current.audioTracks, track.startTime, track.duration);
+    commitProject((prev) => {
+      const dup: AudioTrackItem = {
+        ...track,
+        id: newId,
+        trackIndex: chosenLane,
+      };
+      const nextLaneCount = Math.max(2, prev.audioLaneCount ?? 2, chosenLane + 1);
+      const nextStates = [...(prev.audioLaneStates || [])];
+      while (nextStates.length < nextLaneCount) {
+        nextStates.push({ muted: false, solo: false, locked: false });
+      }
+      return {
+        ...prev,
+        audioTracks: [...prev.audioTracks, dup],
+        audioLaneCount: nextLaneCount,
+        audioLaneStates: nextStates,
+      };
+    });
+    setSelected({ kind: "audio", id: newId });
+    showToast(`Duplicated audio to A${chosenLane + 1}`);
   }, [project.audioTracks, commitProject, showToast]);
 
   const handleAutoCrossfadeAudio = useCallback(() => {
@@ -1060,6 +1136,35 @@ export default function App() {
       ...prev,
       trackControls: { ...prev.trackControls, [key]: !prev.trackControls[key] },
     }), true);
+  };
+
+  const handleAddAudioLane = () => {
+    let createdIndex = 2;
+    commitProject((prev) => {
+      const nextCount = Math.max(2, prev.audioLaneCount ?? 2) + 1;
+      createdIndex = nextCount - 1;
+      const nextStates = [...(prev.audioLaneStates || [])];
+      while (nextStates.length < nextCount) {
+        nextStates.push({ muted: false, solo: false, locked: false });
+      }
+      return { ...prev, audioLaneCount: nextCount, audioLaneStates: nextStates };
+    }, true);
+    showToast(`Added audio layer A${createdIndex + 1}`);
+  };
+
+  const handleToggleAudioLaneState = (laneIndex: number, key: "muted" | "solo" | "locked") => {
+    commitProject((prev) => {
+      const count = Math.max(2, prev.audioLaneCount ?? 2, laneIndex + 1);
+      const nextStates = [...(prev.audioLaneStates || [])];
+      while (nextStates.length < count) {
+        nextStates.push({ muted: false, solo: false, locked: false });
+      }
+      nextStates[laneIndex] = {
+        ...nextStates[laneIndex],
+        [key]: !nextStates[laneIndex][key],
+      };
+      return { ...prev, audioLaneCount: count, audioLaneStates: nextStates };
+    }, true);
   };
 
   const handleAddMarker = useCallback(() => {
@@ -1686,6 +1791,8 @@ export default function App() {
         layers={project.layers}
         texts={project.texts}
         audioTracks={project.audioTracks}
+        audioLaneCount={project.audioLaneCount}
+        audioLaneStates={project.audioLaneStates}
         markers={project.markers}
         trackControls={project.trackControls}
         currentTime={currentTime}
@@ -1716,7 +1823,11 @@ export default function App() {
         onResizeClipDuration={(id, newDuration) => handleUpdateClip(id, { duration: newDuration })}
         onUpdateLayerTiming={(id, startTime, duration) => handleUpdateLayer(id, { startTime, duration })}
         onUpdateTextTiming={(id, startTime, duration) => handleUpdateText(id, { startTime, duration })}
-        onUpdateAudioTiming={(id, startTime, duration) => handleUpdateAudio(id, { startTime, duration })}
+        onUpdateAudioTiming={(id, startTime, duration, trackIndex) =>
+          handleUpdateAudio(id, trackIndex !== undefined ? { startTime, duration, trackIndex } : { startTime, duration })
+        }
+        onAddAudioLane={handleAddAudioLane}
+        onToggleAudioLaneState={handleToggleAudioLaneState}
         onToggleTrackControl={handleToggleTrackControl}
         onOpenTransitionsTab={() => setActiveTab("transitions")}
         onOpenMediaForLayer={() => {
@@ -1738,6 +1849,7 @@ export default function App() {
         project={project}
         totalDuration={totalDuration}
         currentTime={currentTime}
+        selected={selected}
         onSaveProjectJson={handleSaveProjectJson}
       />
 
@@ -1870,29 +1982,45 @@ export default function App() {
             showToast(`Inserted "${name}" onto timeline`);
           }}
           onAddAudioLibraryCue={(item: AudioLibraryItem, url: string, waveform: number[], waveformR: number[]) => {
-            const track: AudioTrackItem = {
-              id: uid("aud"),
-              assetId: item.id,
-              name: item.name,
-              url,
-              startTime: Number(currentTime.toFixed(2)),
-              duration: item.duration,
-              trimStart: 0,
-              sourceDuration: item.duration,
-              volume: 95,
-              muted: false,
-              speed: 1,
-              fadeIn: 0.25,
-              fadeOut: 0.5,
-              fadeCurve: "smooth",
-              effect: "none",
-              effectIntensity: 60,
-              waveform,
-              waveformR,
-            };
-            commitProject((prev) => ({ ...prev, audioTracks: [...prev.audioTracks, track] }));
-            setSelected({ kind: "audio", id: track.id });
-            showToast(`Added "${item.name}" to Audio Track`);
+            const startAt = Number(currentTime.toFixed(2));
+            const newId = uid("aud");
+            const chosenLane = findFreeAudioLane(projectRef.current.audioTracks, startAt, item.duration);
+            commitProject((prev) => {
+              const track: AudioTrackItem = {
+                id: newId,
+                assetId: item.id,
+                name: item.name,
+                url,
+                startTime: startAt,
+                duration: item.duration,
+                trimStart: 0,
+                sourceDuration: item.duration,
+                volume: 95,
+                muted: false,
+                trackIndex: chosenLane,
+                speed: 1,
+                fadeIn: 0.25,
+                fadeOut: 0.5,
+                fadeCurve: "smooth",
+                effect: "none",
+                effectIntensity: 60,
+                waveform,
+                waveformR,
+              };
+              const nextLaneCount = Math.max(2, prev.audioLaneCount ?? 2, chosenLane + 1);
+              const nextStates = [...(prev.audioLaneStates || [])];
+              while (nextStates.length < nextLaneCount) {
+                nextStates.push({ muted: false, solo: false, locked: false });
+              }
+              return {
+                ...prev,
+                audioTracks: [...prev.audioTracks, track],
+                audioLaneCount: nextLaneCount,
+                audioLaneStates: nextStates,
+              };
+            });
+            setSelected({ kind: "audio", id: newId });
+            showToast(`Added "${item.name}" to A${chosenLane + 1}`);
           }}
           snapshots={snapshots}
           onSaveSnapshot={(label: string) => {

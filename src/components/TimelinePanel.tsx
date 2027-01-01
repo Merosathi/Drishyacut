@@ -12,6 +12,7 @@ import {
   Lock,
   MousePointer2,
   Music,
+  Plus,
   Scissors,
   Sparkles,
   Trash2,
@@ -19,13 +20,12 @@ import {
   Unlink2,
   Unlock,
   Video,
-  Volume2,
-  VolumeX,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { AudioWaveformCanvas } from "./AudioWaveformCanvas";
+import { AudioWaveformCanvas, WaveformTone } from "./AudioWaveformCanvas";
 import {
+  AudioLaneState,
   AudioTrackItem,
   DragPayload,
   LayerItem,
@@ -38,11 +38,81 @@ import {
 import { TRANSITION_PRESETS } from "../data/presets";
 import { computeClipTimings, formatShortTime } from "../utils/time";
 
+interface AudioLaneTheme {
+  tone: WaveformTone;
+  badgeBg: string;
+  badgeText: string;
+  clipBg: string;
+  clipBorder: string;
+  clipBorderHover: string;
+  clipSelectedRing: string;
+  labelText: string;
+  chipBg: string;
+  dropBg: string;
+}
+
+const AUDIO_LANE_THEMES: AudioLaneTheme[] = [
+  {
+    tone: "blue",
+    badgeBg: "bg-[#256fa8]",
+    badgeText: "text-white",
+    clipBg: "bg-[#163042]",
+    clipBorder: "border-[#3a7ca5]",
+    clipBorderHover: "hover:border-[#5fb3e8]",
+    clipSelectedRing: "ring-2 ring-[#7cc4f0] border-[#8fd0f5]",
+    labelText: "text-[#e1f1fb]",
+    chipBg: "bg-[#0d1f2b]/80",
+    dropBg: "bg-[#256fa8]/18",
+  },
+  {
+    tone: "green",
+    badgeBg: "bg-[#227a57]",
+    badgeText: "text-white",
+    clipBg: "bg-[#142f26]",
+    clipBorder: "border-[#2c8f68]",
+    clipBorderHover: "hover:border-[#42d69b]",
+    clipSelectedRing: "ring-2 ring-[#5ee0ab] border-[#7be6ba]",
+    labelText: "text-[#ddf8ec]",
+    chipBg: "bg-[#0b1d17]/80",
+    dropBg: "bg-[#227a57]/18",
+  },
+  {
+    tone: "teal",
+    badgeBg: "bg-[#246f73]",
+    badgeText: "text-white",
+    clipBg: "bg-[#152e31]",
+    clipBorder: "border-[#2d8589]",
+    clipBorderHover: "hover:border-[#4cc3c7]",
+    clipSelectedRing: "ring-2 ring-[#69d2d6] border-[#88dde0]",
+    labelText: "text-[#dcf5f6]",
+    chipBg: "bg-[#0c1d1f]/80",
+    dropBg: "bg-[#246f73]/18",
+  },
+  {
+    tone: "indigo",
+    badgeBg: "bg-[#495596]",
+    badgeText: "text-white",
+    clipBg: "bg-[#22243a]",
+    clipBorder: "border-[#5260a8]",
+    clipBorderHover: "hover:border-[#8ea2f5]",
+    clipSelectedRing: "ring-2 ring-[#9eb0f7] border-[#b7c4fa]",
+    labelText: "text-[#e7ebfe]",
+    chipBg: "bg-[#141624]/80",
+    dropBg: "bg-[#495596]/18",
+  },
+];
+
+function getAudioLaneTheme(laneIndex: number): AudioLaneTheme {
+  return AUDIO_LANE_THEMES[laneIndex % AUDIO_LANE_THEMES.length];
+}
+
 interface TimelinePanelProps {
   clips: TimelineClip[];
   layers: LayerItem[];
   texts: TextOverlay[];
   audioTracks: AudioTrackItem[];
+  audioLaneCount?: number;
+  audioLaneStates?: AudioLaneState[];
   markers: TimelineMarker[];
   trackControls: TrackControls;
   currentTime: number;
@@ -67,7 +137,9 @@ interface TimelinePanelProps {
   onResizeClipDuration: (clipId: string, newDuration: number) => void;
   onUpdateLayerTiming: (id: string, startTime: number, duration: number) => void;
   onUpdateTextTiming: (id: string, startTime: number, duration: number) => void;
-  onUpdateAudioTiming: (id: string, startTime: number, duration: number) => void;
+  onUpdateAudioTiming: (id: string, startTime: number, duration: number, trackIndex?: number) => void;
+  onAddAudioLane?: () => void;
+  onToggleAudioLaneState?: (laneIndex: number, key: "muted" | "solo" | "locked") => void;
   onToggleTrackControl: (key: keyof TrackControls) => void;
   onOpenTransitionsTab: () => void;
   onOpenMediaForLayer: () => void;
@@ -82,6 +154,8 @@ export function TimelinePanel({
   layers,
   texts,
   audioTracks,
+  audioLaneCount,
+  audioLaneStates = [],
   markers,
   trackControls,
   currentTime,
@@ -107,6 +181,8 @@ export function TimelinePanel({
   onUpdateLayerTiming,
   onUpdateTextTiming,
   onUpdateAudioTiming,
+  onAddAudioLane,
+  onToggleAudioLaneState,
   onToggleTrackControl,
   onOpenTransitionsTab,
   onOpenMediaForLayer,
@@ -120,13 +196,24 @@ export function TimelinePanel({
   const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
   const [dragHoverTransId, setDragHoverTransId] = useState<string | null>(null);
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
+  const [dragHoverAudioLane, setDragHoverAudioLane] = useState<number | null>(null);
   const [razorHoverTime, setRazorHoverTime] = useState<number | null>(null);
   const [trackHeights, setTrackHeights] = useState({
-    text: 34,
-    layer: 38,
-    video: 58,
-    audio: 66,
+    text: 32,
+    layer: 36,
+    video: 56,
+    audio: 48,
   });
+
+  const resolvedAudioLaneCount = useMemo(() => {
+    const maxUsed = audioTracks.reduce((m, t) => Math.max(m, t.trackIndex ?? 0), 0);
+    return Math.max(2, audioLaneCount ?? 2, maxUsed + 1);
+  }, [audioTracks, audioLaneCount]);
+
+  const anyLaneSolo = useMemo(
+    () => audioLaneStates.some((l) => Boolean(l?.solo)),
+    [audioLaneStates]
+  );
 
   const startTrackResize = (
     e: React.PointerEvent,
@@ -285,21 +372,34 @@ export function TimelinePanel({
       return;
     }
     onSelect({ kind: "audio", id: item.id });
-    if (trackControls.audioLocked) return;
+    const laneIdx = Math.max(0, item.trackIndex ?? 0);
+    if (trackControls.audioLocked || audioLaneStates[laneIdx]?.locked) return;
     const startX = e.clientX;
+    const startY = e.clientY;
     const initStart = item.startTime;
     const initDur = item.duration;
+    const laneH = Math.max(36, trackHeights.audio);
 
     const onMove = (ev: PointerEvent) => {
       const dt = (ev.clientX - startX) / zoom;
       if (mode === "move") {
-        onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur);
+        const deltaLane = Math.round((ev.clientY - startY) / laneH);
+        const maxLane = Math.max(resolvedAudioLaneCount - 1, laneIdx);
+        const nextLane = Math.max(0, Math.min(maxLane, laneIdx + deltaLane));
+        if (nextLane !== laneIdx && audioLaneStates[nextLane]?.locked) {
+          onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur, laneIdx);
+          setDragHoverAudioLane(null);
+        } else {
+          setDragHoverAudioLane(nextLane !== laneIdx ? nextLane : null);
+          onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur, nextLane);
+        }
       } else {
         const nextDur = Math.max(0.8, Math.min(item.sourceDuration, initDur + dt));
-        onUpdateAudioTiming(item.id, initStart, Number(nextDur.toFixed(2)));
+        onUpdateAudioTiming(item.id, initStart, Number(nextDur.toFixed(2)), laneIdx);
       }
     };
     const onUp = () => {
+      setDragHoverAudioLane(null);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
     };
@@ -321,7 +421,7 @@ export function TimelinePanel({
     selected?.kind === "clip" ? clips.findIndex((c) => c.id === selected.id) : -1;
 
   return (
-    <section className="h-[282px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
+    <section className="h-[316px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
       {/* Desktop Editing Toolbar */}
       <div className="h-9 shrink-0 px-3 border-b border-[#212531] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-0.5 shrink-0">
@@ -425,6 +525,17 @@ export function TimelinePanel({
             <span>Transitions</span>
           </button>
 
+          {onAddAudioLane && (
+            <button
+              onClick={onAddAudioLane}
+              title="Add new audio layer (A3, A4, ...)"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#7fb9e0] hover:text-white hover:bg-[#1e2636] whitespace-nowrap cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Audio Track</span>
+            </button>
+          )}
+
           {onOpenAudioEditor && audioTracks.length > 0 && (
             <button
               onClick={() => {
@@ -434,7 +545,7 @@ export function TimelinePanel({
                 if (target) onOpenAudioEditor(target);
               }}
               title="Open Audio Waveform Editor (Audition-style stereo editor)"
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#2ee6a6] hover:text-white hover:bg-[#2ee6a6]/20 whitespace-nowrap cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#52c99d] hover:text-white hover:bg-[#1f4d3b]/50 whitespace-nowrap cursor-pointer"
             >
               <AudioWaveform className="w-3.5 h-3.5" />
               <span>Wave Editor</span>
@@ -606,37 +717,100 @@ export function TimelinePanel({
             />
           </div>
 
-          {/* Audio Track Header */}
-          <div
-            style={{ height: trackHeights.audio }}
-            className="relative px-2 flex items-center justify-between gap-1 shrink-0"
-          >
-            <div className="flex items-center gap-1 min-w-0 text-[11px] font-medium text-[#c0c5d4]">
-              <Music className="w-3.5 h-3.5 text-[#2d9b8f] shrink-0" />
-              <span className="truncate">Audio</span>
-            </div>
-            <div className="flex items-center gap-0.5 shrink-0">
-              <button
-                onClick={() => onToggleTrackControl("audioMuted")}
-                title={trackControls.audioMuted ? "Unmute audio track" : "Mute audio track"}
-                className={`p-0.5 rounded cursor-pointer ${trackControls.audioMuted ? "text-[#e85d35]" : "text-[#6d748a] hover:text-white"}`}
+          {/* Multi-layer Audio Track Headers (Premiere Pro style A1 / A2 / A3+ with Lock / M / S) */}
+          {Array.from({ length: resolvedAudioLaneCount }).map((_, laneIdx) => {
+            const theme = getAudioLaneTheme(laneIdx);
+            const laneState = audioLaneStates[laneIdx] || { muted: false, solo: false, locked: false };
+            const isDimmed =
+              trackControls.audioMuted ||
+              laneState.muted ||
+              (anyLaneSolo && !laneState.solo);
+            return (
+              <div
+                key={`hdr-a-${laneIdx}`}
+                style={{ height: trackHeights.audio }}
+                className={`relative px-1.5 flex items-center justify-between gap-1 border-b border-[#1c202a] shrink-0 transition-opacity ${
+                  isDimmed ? "bg-[#0c0e13]" : "bg-[#10131a]"
+                }`}
               >
-                {trackControls.audioMuted ? <VolumeX className="w-3 h-3" /> : <Volume2 className="w-3 h-3" />}
-              </button>
-              <button
-                onClick={() => onToggleTrackControl("audioLocked")}
-                title={trackControls.audioLocked ? "Unlock audio" : "Lock audio"}
-                className={`p-0.5 rounded cursor-pointer ${trackControls.audioLocked ? "text-[#d4a24c]" : "text-[#6d748a] hover:text-white"}`}
-              >
-                {trackControls.audioLocked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-              </button>
-            </div>
-            <div
-              onPointerDown={(e) => startTrackResize(e, "audio")}
-              title="Drag to resize Audio track height"
-              className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#4ad3c4]/60 transition-colors"
-            />
-          </div>
+                <div className="flex items-center gap-1 min-w-0">
+                  <button
+                    onClick={() =>
+                      onToggleAudioLaneState
+                        ? onToggleAudioLaneState(laneIdx, "locked")
+                        : onToggleTrackControl("audioLocked")
+                    }
+                    title={laneState.locked ? `Unlock A${laneIdx + 1}` : `Lock A${laneIdx + 1}`}
+                    className={`p-0.5 rounded cursor-pointer ${
+                      laneState.locked || trackControls.audioLocked
+                        ? "text-[#d4a24c]"
+                        : "text-[#636b82] hover:text-white"
+                    }`}
+                  >
+                    {laneState.locked || trackControls.audioLocked ? (
+                      <Lock className="w-3 h-3" />
+                    ) : (
+                      <Unlock className="w-3 h-3" />
+                    )}
+                  </button>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold font-mono leading-none shrink-0 ${theme.badgeBg} ${theme.badgeText} ${
+                      isDimmed ? "opacity-50" : ""
+                    }`}
+                  >
+                    A{laneIdx + 1}
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    onClick={() =>
+                      onToggleAudioLaneState
+                        ? onToggleAudioLaneState(laneIdx, "muted")
+                        : onToggleTrackControl("audioMuted")
+                    }
+                    title={laneState.muted ? `Unmute A${laneIdx + 1}` : `Mute A${laneIdx + 1}`}
+                    className={`w-[18px] h-[18px] rounded text-[9px] font-bold flex items-center justify-center cursor-pointer transition-colors ${
+                      laneState.muted || trackControls.audioMuted
+                        ? "bg-[#3f5970] text-white"
+                        : "bg-[#1b202b] text-[#7c859e] hover:text-white hover:bg-[#252c3b]"
+                    }`}
+                  >
+                    M
+                  </button>
+                  <button
+                    onClick={() => onToggleAudioLaneState?.(laneIdx, "solo")}
+                    title={laneState.solo ? `Disable Solo on A${laneIdx + 1}` : `Solo A${laneIdx + 1}`}
+                    className={`w-[18px] h-[18px] rounded text-[9px] font-bold flex items-center justify-center cursor-pointer transition-colors ${
+                      laneState.solo
+                        ? "bg-[#c8963e] text-[#0c0e13]"
+                        : "bg-[#1b202b] text-[#7c859e] hover:text-white hover:bg-[#252c3b]"
+                    }`}
+                  >
+                    S
+                  </button>
+                </div>
+
+                {laneIdx === resolvedAudioLaneCount - 1 && (
+                  <div
+                    onPointerDown={(e) => startTrackResize(e, "audio")}
+                    title="Drag to resize audio lane height"
+                    className="absolute inset-x-0 bottom-0 h-1.5 cursor-row-resize hover:bg-[#5fb3e8]/50 transition-colors"
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          {onAddAudioLane && (
+            <button
+              onClick={onAddAudioLane}
+              className="h-7 px-2 flex items-center justify-center gap-1 text-[10px] font-medium text-[#707a94] hover:text-[#a8d4f0] hover:bg-[#141923] border-b border-[#1c202a] cursor-pointer shrink-0 transition-colors"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add Audio</span>
+            </button>
+          )}
         </div>
 
         {/* Scrollable Track Lanes */}
@@ -676,7 +850,7 @@ export function TimelinePanel({
             timelineTool === "razor" ? "cursor-crosshair" : ""
           }`}
         >
-          <div style={{ width: timelineWidth }} className="relative h-full">
+          <div style={{ width: timelineWidth }} className="relative min-h-full">
             {/* Time Ruler + Markers */}
             <div
               ref={rulerRef}
@@ -982,79 +1156,111 @@ export function TimelinePanel({
               })}
             </div>
 
-            {/* Audio Track (with live volume-scaled waveforms & fade-in/out ramps) */}
-            <div
-              style={{ height: trackHeights.audio }}
-              className={`relative ${trackControls.audioMuted ? "opacity-45" : ""}`}
-            >
-              {audioTracks.map((track) => {
-                const left = track.startTime * zoom;
-                const width = Math.max(36, track.duration * zoom);
-                const isSelected =
-                  (selected?.kind === "audio" && selected.id === track.id) ||
-                  Boolean(linkedSelection && selected?.kind === "clip" && track.linkedClipId === selected.id);
-                const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
-                const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
-                return (
-                  <div
-                    key={track.id}
-                    onPointerDown={(e) => startAudioDrag(e, track, "move")}
-                    onDoubleClick={(e) => {
-                      e.stopPropagation();
-                      if (onOpenAudioEditor) onOpenAudioEditor(track);
-                    }}
-                    title={`${track.name}\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Double-click to open Waveform Editor"})`}
-                    style={{ left, width }}
-                    className={`absolute top-1.5 bottom-1.5 rounded-lg bg-gradient-to-b from-[#0c2836] via-[#09202b] to-[#071821] border px-2 flex items-center overflow-hidden shadow-inner transition-shadow ${
-                      timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
-                    } ${
-                      isSelected
-                        ? "border-[#7dd3fc] ring-2 ring-[#38bdf8]/80 z-10 shadow-lg shadow-[#0ea5e9]/20"
-                        : "border-[#22d3ee]/45 hover:border-[#67e8f9]/85"
-                    } ${track.muted ? "opacity-40" : ""}`}
-                  >
-                    {/* Smooth Symmetric Cyan-Teal Waveform Canvas */}
-                    <AudioWaveformCanvas
-                      waveform={track.waveform || []}
-                      waveformR={track.waveformR}
-                      widthPx={width}
-                      heightPx={Math.max(26, trackHeights.audio - 12)}
-                      volume={track.volume ?? 100}
-                      muted={track.muted}
-                      variant="timeline"
-                    />
+            {/* Multi-Layer Audio Tracks (A1 / A2 / A3+) with calm broadcast NLE waveforms */}
+            {Array.from({ length: resolvedAudioLaneCount }).map((_, laneIdx) => {
+              const theme = getAudioLaneTheme(laneIdx);
+              const laneState = audioLaneStates[laneIdx] || { muted: false, solo: false, locked: false };
+              const laneTracks = audioTracks.filter((tr) => Math.max(0, tr.trackIndex ?? 0) === laneIdx);
+              const laneDimmed =
+                trackControls.audioMuted ||
+                laneState.muted ||
+                (anyLaneSolo && !laneState.solo);
 
-                    {/* Smooth Fade In / Fade Out transition curves */}
-                    {fiPct > 1 && (
-                      <div
-                        className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-[#050d12]/80 to-transparent"
-                        style={{ width: `${fiPct}%` }}
-                      />
-                    )}
-                    {foPct > 1 && (
-                      <div
-                        className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-[#050d12]/80 to-transparent"
-                        style={{ width: `${foPct}%` }}
-                      />
-                    )}
-
-                    <div className="relative z-10 flex items-center justify-between w-full gap-1.5 pointer-events-none self-start pt-0.5">
-                      <span className="text-[10px] font-semibold text-[#e0f7ff] bg-[#071821]/70 backdrop-blur-[2px] px-1.5 py-0.5 rounded truncate">
-                        {track.name}
-                      </span>
-                      <span className="text-[9px] font-mono text-[#a5f3fc] bg-[#071821]/75 px-1.5 py-0.5 rounded shrink-0">
-                        {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
-                        {track.volume}%
-                      </span>
+              return (
+                <div
+                  key={`lane-a-${laneIdx}`}
+                  style={{ height: trackHeights.audio }}
+                  className={`relative border-b border-[#191d27] transition-colors ${
+                    dragHoverAudioLane === laneIdx ? theme.dropBg : laneIdx % 2 === 1 ? "bg-[#0d1016]" : ""
+                  } ${laneDimmed ? "opacity-45" : ""}`}
+                >
+                  {laneTracks.length === 0 && (
+                    <div className="h-full flex items-center px-3 text-[10px] text-[#3a4256] pointer-events-none">
+                      {laneIdx === 0
+                        ? "A1 · Dialogue / main audio"
+                        : laneIdx === 1
+                        ? "A2 · Music bed (drag audio here)"
+                        : `A${laneIdx + 1} · Sound effects / extra layer`}
                     </div>
-                    <div
-                      onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
-                      className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#38bdf8]/80 transition-colors"
-                    />
-                  </div>
-                );
-              })}
-            </div>
+                  )}
+
+                  {laneTracks.map((track) => {
+                    const left = track.startTime * zoom;
+                    const width = Math.max(36, track.duration * zoom);
+                    const isSelected =
+                      (selected?.kind === "audio" && selected.id === track.id) ||
+                      Boolean(linkedSelection && selected?.kind === "clip" && track.linkedClipId === selected.id);
+                    const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
+                    const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
+
+                    return (
+                      <div
+                        key={track.id}
+                        onPointerDown={(e) => startAudioDrag(e, track, "move")}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          if (onOpenAudioEditor) onOpenAudioEditor(track);
+                        }}
+                        title={`${track.name} (A${laneIdx + 1})\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Drag horizontally to move · Drag vertically to change lane · Double-click for Wave Editor"})`}
+                        style={{ left, width }}
+                        className={`absolute top-1 bottom-1 rounded-[5px] ${theme.clipBg} border px-1.5 flex items-center overflow-hidden transition-shadow ${
+                          timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+                        } ${
+                          isSelected
+                            ? `${theme.clipSelectedRing} z-10`
+                            : `${theme.clipBorder} ${theme.clipBorderHover}`
+                        } ${track.muted ? "opacity-40" : ""}`}
+                      >
+                        <AudioWaveformCanvas
+                          waveform={track.waveform || []}
+                          waveformR={track.waveformR}
+                          widthPx={width}
+                          heightPx={Math.max(24, trackHeights.audio - 10)}
+                          volume={track.volume ?? 100}
+                          muted={track.muted || laneDimmed}
+                          variant="timeline"
+                          tone={theme.tone}
+                        />
+
+                        {fiPct > 1 && (
+                          <div
+                            className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-black/60 to-transparent"
+                            style={{ width: `${fiPct}%` }}
+                          />
+                        )}
+                        {foPct > 1 && (
+                          <div
+                            className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-black/60 to-transparent"
+                            style={{ width: `${foPct}%` }}
+                          />
+                        )}
+
+                        <div className="relative z-10 flex items-center justify-between w-full gap-1 pointer-events-none self-start pt-0.5">
+                          <span className={`text-[10px] font-medium ${theme.labelText} ${theme.chipBg} px-1 py-px rounded truncate`}>
+                            {track.name}
+                          </span>
+                          <span className={`text-[9px] font-mono ${theme.labelText}/85 ${theme.chipBg} px-1 py-px rounded shrink-0`}>
+                            {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
+                            {track.volume}%
+                          </span>
+                        </div>
+                        <div
+                          onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
+                          className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-white/35 transition-colors"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+
+            {onAddAudioLane && (
+              <div className="h-7 border-b border-[#191d27] flex items-center px-3 text-[10px] text-[#4b546b]">
+                <Music className="w-3 h-3 mr-1.5 opacity-60" />
+                <span>Drag audio clips vertically across A1 / A2 / A3 lanes to layer dialogue, music & SFX</span>
+              </div>
+            )}
 
             {/* Razor Cut Laser Preview Line */}
             {timelineTool === "razor" && razorHoverTime !== null && (
