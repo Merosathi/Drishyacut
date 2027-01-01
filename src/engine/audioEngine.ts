@@ -48,6 +48,310 @@ export function buildAudioEffectChain(
   }
 
   switch (effect) {
+    case "clean-all": {
+      // 1-Click Clean: Rumble/hum HPF -> room-echo mud scoop -> hiss tamer -> vocal presence -> gentle leveling
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 85 + 35 * amt;
+      hp.Q.value = 0.72;
+
+      const humNotch = ctx.createBiquadFilter();
+      humNotch.type = "notch";
+      humNotch.frequency.value = 60;
+      humNotch.Q.value = 6;
+
+      const echoScoop1 = ctx.createBiquadFilter();
+      echoScoop1.type = "peaking";
+      echoScoop1.frequency.value = 310;
+      echoScoop1.Q.value = 1.4;
+      echoScoop1.gain.value = -4.5 * amt;
+
+      const echoScoop2 = ctx.createBiquadFilter();
+      echoScoop2.type = "peaking";
+      echoScoop2.frequency.value = 680;
+      echoScoop2.Q.value = 1.8;
+      echoScoop2.gain.value = -2.8 * amt;
+
+      const presence = ctx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 3100;
+      presence.Q.value = 1.05;
+      presence.gain.value = 3.8 * amt;
+
+      const deHiss = ctx.createBiquadFilter();
+      deHiss.type = "lowpass";
+      deHiss.frequency.value = 10500 - 3200 * amt;
+      deHiss.Q.value = 0.5;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -22 - 4 * amt;
+      comp.knee.value = 18;
+      comp.ratio.value = 3.2;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.12;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.18 * amt;
+
+      input.connect(hp);
+      hp.connect(humNotch);
+      humNotch.connect(echoScoop1);
+      echoScoop1.connect(echoScoop2);
+      echoScoop2.connect(presence);
+      presence.connect(deHiss);
+      deHiss.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(output);
+      break;
+    }
+
+    case "de-noise": {
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 80 + 45 * amt;
+      hp.Q.value = 0.7;
+
+      const humNotch = ctx.createBiquadFilter();
+      humNotch.type = "notch";
+      humNotch.frequency.value = 50;
+      humNotch.Q.value = 7;
+
+      const hissShelf = ctx.createBiquadFilter();
+      hissShelf.type = "highshelf";
+      hissShelf.frequency.value = 6200;
+      hissShelf.gain.value = -7.5 * amt;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 11000 - 4200 * amt;
+
+      input.connect(hp);
+      hp.connect(humNotch);
+      humNotch.connect(hissShelf);
+      hissShelf.connect(lp);
+      lp.connect(output);
+      break;
+    }
+
+    case "de-echo": {
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 90;
+
+      const box1 = ctx.createBiquadFilter();
+      box1.type = "peaking";
+      box1.frequency.value = 260;
+      box1.Q.value = 1.6;
+      box1.gain.value = -5.5 * amt;
+
+      const box2 = ctx.createBiquadFilter();
+      box2.type = "peaking";
+      box2.frequency.value = 560;
+      box2.Q.value = 2.0;
+      box2.gain.value = -4.2 * amt;
+
+      const box3 = ctx.createBiquadFilter();
+      box3.type = "peaking";
+      box3.frequency.value = 1050;
+      box3.Q.value = 2.2;
+      box3.gain.value = -2.6 * amt;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -24;
+      comp.knee.value = 12;
+      comp.ratio.value = 2.8 + 1.8 * amt;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.075;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.14 * amt;
+
+      input.connect(hp);
+      hp.connect(box1);
+      box1.connect(box2);
+      box2.connect(box3);
+      box3.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(output);
+      break;
+    }
+
+    case "voice-isolate": {
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 140 + 50 * amt;
+      hp.Q.value = 0.85;
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 5800 - 1400 * amt;
+      lp.Q.value = 0.75;
+
+      const formant = ctx.createBiquadFilter();
+      formant.type = "peaking";
+      formant.frequency.value = 2400;
+      formant.Q.value = 1.0;
+      formant.gain.value = 5.0 * amt;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -24;
+      comp.ratio.value = 4.0;
+      comp.attack.value = 0.006;
+      comp.release.value = 0.1;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.2 * amt;
+
+      input.connect(hp);
+      hp.connect(lp);
+      lp.connect(formant);
+      formant.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(output);
+      break;
+    }
+
+    case "podcast-studio": {
+      // Broadcast radio podcast chain (like Shure SM7B / Audition Podcast preset)
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 82;
+      hp.Q.value = 0.75;
+
+      const warmth = ctx.createBiquadFilter();
+      warmth.type = "peaking";
+      warmth.frequency.value = 145;
+      warmth.Q.value = 0.9;
+      warmth.gain.value = 4.2 * amt;
+
+      const mudCut = ctx.createBiquadFilter();
+      mudCut.type = "peaking";
+      mudCut.frequency.value = 370;
+      mudCut.Q.value = 1.4;
+      mudCut.gain.value = -4.0 * amt;
+
+      const presence = ctx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 3300;
+      presence.Q.value = 1.0;
+      presence.gain.value = 4.2 * amt;
+
+      const air = ctx.createBiquadFilter();
+      air.type = "highshelf";
+      air.frequency.value = 8200;
+      air.gain.value = 2.8 * amt;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -23;
+      comp.knee.value = 14;
+      comp.ratio.value = 4.2;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.11;
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -2.5;
+      limiter.knee.value = 3;
+      limiter.ratio.value = 16;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.06;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.28 * amt;
+
+      input.connect(hp);
+      hp.connect(warmth);
+      warmth.connect(mudCut);
+      mudCut.connect(presence);
+      presence.connect(air);
+      air.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(limiter);
+      limiter.connect(output);
+      break;
+    }
+
+    case "podcast-warm": {
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 70;
+
+      const lowChest = ctx.createBiquadFilter();
+      lowChest.type = "lowshelf";
+      lowChest.frequency.value = 175;
+      lowChest.gain.value = 6.2 * amt;
+
+      const mud = ctx.createBiquadFilter();
+      mud.type = "peaking";
+      mud.frequency.value = 420;
+      mud.Q.value = 1.3;
+      mud.gain.value = -3.2 * amt;
+
+      const silk = ctx.createBiquadFilter();
+      silk.type = "lowpass";
+      silk.frequency.value = 9200 - 2400 * amt;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -22;
+      comp.knee.value = 16;
+      comp.ratio.value = 3.8;
+      comp.attack.value = 0.008;
+      comp.release.value = 0.14;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.22 * amt;
+
+      input.connect(hp);
+      hp.connect(lowChest);
+      lowChest.connect(mud);
+      mud.connect(silk);
+      silk.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(output);
+      break;
+    }
+
+    case "podcast-crisp": {
+      // News anchor / documentary voice clarity
+      const hp = ctx.createBiquadFilter();
+      hp.type = "highpass";
+      hp.frequency.value = 105;
+
+      const mud = ctx.createBiquadFilter();
+      mud.type = "peaking";
+      mud.frequency.value = 310;
+      mud.Q.value = 1.5;
+      mud.gain.value = -3.8 * amt;
+
+      const clarity = ctx.createBiquadFilter();
+      clarity.type = "peaking";
+      clarity.frequency.value = 2850;
+      clarity.Q.value = 1.1;
+      clarity.gain.value = 5.4 * amt;
+
+      const air = ctx.createBiquadFilter();
+      air.type = "highshelf";
+      air.frequency.value = 6800;
+      air.gain.value = 3.8 * amt;
+
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -21;
+      comp.ratio.value = 4.5;
+      comp.attack.value = 0.004;
+      comp.release.value = 0.095;
+
+      const makeup = ctx.createGain();
+      makeup.gain.value = 1 + 0.24 * amt;
+
+      input.connect(hp);
+      hp.connect(mud);
+      mud.connect(clarity);
+      clarity.connect(air);
+      air.connect(comp);
+      comp.connect(makeup);
+      makeup.connect(output);
+      break;
+    }
+
     case "bass-boost": {
       const shelf = ctx.createBiquadFilter();
       shelf.type = "lowshelf";
@@ -188,6 +492,11 @@ interface TrackNodeEntry {
  */
 export class LiveAudioEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private analyserL: AnalyserNode | null = null;
+  private analyserR: AnalyserNode | null = null;
+  private meterBufL: Uint8Array<ArrayBuffer> | null = null;
+  private meterBufR: Uint8Array<ArrayBuffer> | null = null;
   private tracks = new Map<string, TrackNodeEntry>();
 
   private ensureContext(): AudioContext | null {
@@ -197,11 +506,53 @@ export class LiveAudioEngine {
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtor) return null;
     try {
-      this.ctx = new AudioCtor();
+      const ctx = new AudioCtor();
+      const masterGain = ctx.createGain();
+      masterGain.gain.value = 1;
+      const splitter = ctx.createChannelSplitter(2);
+      const aL = ctx.createAnalyser();
+      const aR = ctx.createAnalyser();
+      aL.fftSize = 512;
+      aR.fftSize = 512;
+      aL.smoothingTimeConstant = 0.65;
+      aR.smoothingTimeConstant = 0.65;
+      masterGain.connect(ctx.destination);
+      masterGain.connect(splitter);
+      splitter.connect(aL, 0);
+      splitter.connect(aR, 1);
+
+      this.ctx = ctx;
+      this.masterGain = masterGain;
+      this.analyserL = aL;
+      this.analyserR = aR;
+      this.meterBufL = new Uint8Array(new ArrayBuffer(aL.frequencyBinCount));
+      this.meterBufR = new Uint8Array(new ArrayBuffer(aR.frequencyBinCount));
       return this.ctx;
     } catch {
       return null;
     }
+  }
+
+  public getMasterLevels(): { lDb: number; rDb: number } {
+    const aL = this.analyserL;
+    const aR = this.analyserR;
+    const bL = this.meterBufL;
+    const bR = this.meterBufR;
+    if (!this.ctx || this.ctx.state !== "running" || !aL || !aR || !bL || !bR) {
+      return { lDb: -60, rDb: -60 };
+    }
+    aL.getByteTimeDomainData(bL);
+    aR.getByteTimeDomainData(bR);
+    let peakL = 0;
+    let peakR = 0;
+    for (let i = 0; i < bL.length; i++) {
+      const vl = Math.abs((bL[i] - 128) / 128);
+      const vr = Math.abs((bR[i] - 128) / 128);
+      if (vl > peakL) peakL = vl;
+      if (vr > peakR) peakR = vr;
+    }
+    const toDb = (v: number) => (v <= 0.0008 ? -60 : Math.max(-60, Math.min(0, 20 * Math.log10(v))));
+    return { lDb: toDb(peakL), rDb: toDb(peakR) };
   }
 
   public unlock() {
@@ -237,7 +588,7 @@ export class LiveAudioEngine {
         gain = ctx.createGain();
         gain.gain.value = 1;
         source.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(this.masterGain ?? ctx.destination);
       } catch {
         source = null;
         gain = null;
@@ -378,6 +729,11 @@ export class LiveAudioEngine {
       this.disposeEntry(entry);
     }
     this.tracks.clear();
+    this.masterGain = null;
+    this.analyserL = null;
+    this.analyserR = null;
+    this.meterBufL = null;
+    this.meterBufR = null;
     if (this.ctx) {
       this.ctx.close().catch(() => undefined);
       this.ctx = null;

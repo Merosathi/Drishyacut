@@ -144,15 +144,27 @@ export const BG_GRADIENT_PRESETS: Array<{ id: string; label: string; colors: [st
   { id: "emerald", label: "Forest Mist", colors: ["#15803d", "#071a14"] },
 ];
 
-export const AUDIO_EFFECTS: Array<{ id: AudioEffectId; label: string; description: string }> = [
-  { id: "none", label: "Clean", description: "Original audio" },
-  { id: "vocal-clarity", label: "Voice Clear", description: "Boost speech presence" },
-  { id: "bass-boost", label: "Bass Boost", description: "Deep low end" },
-  { id: "bright-treble", label: "Crisp Treble", description: "Bright high frequencies" },
-  { id: "warm-radio", label: "Podcast Warm", description: "Rich broadcast tone" },
-  { id: "telephone", label: "Phone Lo-Fi", description: "Vintage band-pass" },
-  { id: "echo", label: "Studio Echo", description: "Soft rhythmic delay" },
-  { id: "reverb", label: "Hall Reverb", description: "Spacious room tail" },
+export const AUDIO_EFFECTS: Array<{
+  id: AudioEffectId;
+  label: string;
+  description: string;
+  category: "clean" | "podcast" | "creative";
+}> = [
+  { id: "none", label: "Original", description: "Bypass all FX", category: "clean" },
+  { id: "clean-all", label: "1-Click Clean", description: "Noise + Echo + Hum", category: "clean" },
+  { id: "de-noise", label: "De-Noise", description: "Cut hiss & rumble", category: "clean" },
+  { id: "de-echo", label: "De-Echo", description: "Tame room echo", category: "clean" },
+  { id: "voice-isolate", label: "Voice Isolate", description: "Focus vocal band", category: "clean" },
+  { id: "podcast-studio", label: "Podcast Pro", description: "Studio mic polish", category: "podcast" },
+  { id: "podcast-warm", label: "FM Radio Warm", description: "Deep rich voice", category: "podcast" },
+  { id: "podcast-crisp", label: "News Anchor", description: "Clear narration", category: "podcast" },
+  { id: "vocal-clarity", label: "Voice Clear", description: "Presence lift", category: "podcast" },
+  { id: "warm-radio", label: "Warm Broadcast", description: "Smooth leveled tone", category: "podcast" },
+  { id: "bass-boost", label: "Bass Boost", description: "Deep low end", category: "creative" },
+  { id: "bright-treble", label: "Crisp Air", description: "Bright high shelf", category: "creative" },
+  { id: "telephone", label: "Phone Lo-Fi", description: "Vintage band-pass", category: "creative" },
+  { id: "echo", label: "Studio Echo", description: "Soft rhythmic delay", category: "creative" },
+  { id: "reverb", label: "Hall Reverb", description: "Spacious room tail", category: "creative" },
 ];
 
 export const AUDIO_FADE_CURVES: Array<{ id: AudioFadeCurve; label: string }> = [

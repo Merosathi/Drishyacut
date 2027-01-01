@@ -335,8 +335,15 @@ export interface TextOverlay {
 
 export type AudioEffectId =
   | "none"
-  | "bass-boost"
+  | "clean-all"
+  | "de-noise"
+  | "de-echo"
+  | "voice-isolate"
+  | "podcast-studio"
+  | "podcast-warm"
+  | "podcast-crisp"
   | "vocal-clarity"
+  | "bass-boost"
   | "bright-treble"
   | "warm-radio"
   | "telephone"

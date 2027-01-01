@@ -5,6 +5,7 @@ import {
   Download,
   Loader2,
   Maximize2,
+  Mic,
   Pause,
   Play,
   Redo2,
@@ -18,22 +19,28 @@ import {
   Undo2,
   Volume2,
   VolumeX,
+  Wand2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import { AudioTrackItem } from "../types/editor";
+import { auditionHeatColor } from "./AudioWaveformCanvas";
 import {
   applyGainDbToRange,
+  applyPodcastChainToBuffer,
+  cleanNoiseAndEchoBuffer,
   cropBufferToRange,
   decodeUrlToAudioBuffer,
   deleteRangeFromBuffer,
   encodeAudioBufferToWav,
+  extractSpectralData,
   extractStereoPeaks,
   fadeRangeInBuffer,
   formatPreciseTime,
   normalizeBuffer,
   silenceRangeInBuffer,
+  SpectralData,
 } from "../utils/audioBufferOps";
 
 interface AudioWaveformStudioProps {
@@ -54,6 +61,7 @@ interface AudioWaveformStudioProps {
 }
 
 const DB_TICKS = [0, -3, -6, -12, -18, -24, -36];
+const FREQ_TICKS = ["10k", "5k", "2k", "1k", "500", "250", "80Hz"];
 
 function linearToDb(v: number): number {
   if (v <= 0.0001) return -60;
@@ -83,7 +91,10 @@ export function AudioWaveformStudio({
   const [pendingGainDb, setPendingGainDb] = useState(0);
   const [levels, setLevels] = useState<{ l: number; r: number }>({ l: -60, r: -60 });
   const [saving, setSaving] = useState(false);
+  const [processingFx, setProcessingFx] = useState(false);
   const [statusNote, setStatusNote] = useState("");
+  const [viewMode, setViewMode] = useState<"waveform" | "spectral" | "both">("both");
+  const [spectralData, setSpectralData] = useState<SpectralData | null>(null);
 
   const overviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mainCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -166,6 +177,16 @@ export function AudioWaveformStudio({
       cancelled = true;
     };
   }, [isOpen, track, stopPlayback]);
+
+  // Compute Adobe Audition 1.5 FFT spectral pitch map whenever audioBuffer changes
+  useEffect(() => {
+    if (!audioBuffer || !isOpen) {
+      setSpectralData(null);
+      return;
+    }
+    const cols = Math.min(340, Math.max(140, Math.round(audioBuffer.duration * 18)));
+    setSpectralData(extractSpectralData(audioBuffer, cols, 52));
+  }, [audioBuffer, isOpen]);
 
   const normalizedSelection = useCallback((): { start: number; end: number } | null => {
     if (selStart === null || selEnd === null) return null;
@@ -381,6 +402,28 @@ export function AudioWaveformStudio({
     pushEditedBuffer(normalizeBuffer(audioBuffer, -1), "Normalized peaks to -1.0 dB");
   };
 
+  const handleCleanNoiseAndEcho = () => {
+    if (!audioBuffer || processingFx) return;
+    setProcessingFx(true);
+    try {
+      const cleaned = cleanNoiseAndEchoBuffer(audioBuffer, 0.85);
+      pushEditedBuffer(cleaned, "Removed noise, hum & room echo (normalized -1.2 dB)");
+    } finally {
+      setProcessingFx(false);
+    }
+  };
+
+  const handlePodcastPro = async () => {
+    if (!audioBuffer || processingFx) return;
+    setProcessingFx(true);
+    try {
+      const mastered = await applyPodcastChainToBuffer(audioBuffer, "studio");
+      pushEditedBuffer(mastered, "Applied Podcast Studio mastering");
+    } finally {
+      setProcessingFx(false);
+    }
+  };
+
   const handleUndo = () => {
     if (history.length === 0 || !audioBuffer) return;
     stopPlayback();
@@ -457,7 +500,7 @@ export function AudioWaveformStudio({
     const halfH = h / 2;
 
     const drawMiniChannel = (data: Float32Array, cy: number, maxAmp: number) => {
-      ctx.fillStyle = "#2ee6a6";
+      ctx.fillStyle = "#6ca0d1";
       ctx.beginPath();
       for (let x = 0; x < w; x++) {
         const s = Math.floor((x / w) * len);
@@ -560,7 +603,7 @@ export function AudioWaveformStudio({
     if (!ctx) return;
     ctx.scale(dpr, dpr);
 
-    ctx.fillStyle = "#080a0d";
+    ctx.fillStyle = "#080b12";
     ctx.fillRect(0, 0, w, h);
 
     const span = Math.max(0.05, viewEnd - viewStart);
@@ -568,94 +611,189 @@ export function AudioWaveformStudio({
     const selX1 = sel ? ((sel.start - viewStart) / span) * w : -1;
     const selX2 = sel ? ((sel.end - viewStart) / span) * w : -1;
 
-    // Audition-style white selection background band
-    if (sel && selX2 > 0 && selX1 < w) {
-      ctx.fillStyle = "#eef2f6";
-      ctx.fillRect(Math.max(0, selX1), 0, Math.min(w, selX2) - Math.max(0, selX1), h);
-    }
+    const showWave = viewMode === "waveform" || viewMode === "both";
+    const showSpectral = viewMode === "spectral" || viewMode === "both";
+    const waveAreaH = viewMode === "both" ? Math.floor(h * 0.52) : showWave ? h : 0;
+    const specTopY = waveAreaH;
+    const specAreaH = viewMode === "both" ? h - waveAreaH : showSpectral ? h : 0;
 
-    // Center divider between L and R channels
-    const halfH = h / 2;
-    ctx.strokeStyle = "rgba(100,116,139,0.28)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(0, halfH);
-    ctx.lineTo(w, halfH);
-    ctx.stroke();
-
-    // Subtle dB reference horizontal grid lines
-    for (const db of [-6, -12, -24]) {
-      const lin = Math.pow(10, db / 20);
-      [halfH * 0.5, halfH * 1.5].forEach((cy) => {
-        const off = lin * halfH * 0.45;
-        ctx.strokeStyle = "rgba(148,163,184,0.1)";
-        ctx.beginPath();
-        ctx.moveTo(0, cy - off);
-        ctx.lineTo(w, cy - off);
-        ctx.moveTo(0, cy + off);
-        ctx.lineTo(w, cy + off);
-        ctx.stroke();
-      });
-    }
-
-    // Render crisp L and R waveforms directly from AudioBuffer samples
-    const sr = audioBuffer.sampleRate;
-    const chL = audioBuffer.getChannelData(0);
-    const chR = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : chL;
-    const previewGain = Math.pow(10, pendingGainDb / 20);
-
-    const drawChannel = (data: Float32Array, cy: number, maxAmp: number, label: string) => {
-      // Zero line
-      ctx.strokeStyle = "rgba(148,163,184,0.22)";
-      ctx.beginPath();
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.stroke();
-
-      for (let x = 0; x < w; x++) {
-        const t0 = viewStart + (x / w) * span;
-        const t1 = viewStart + ((x + 1) / w) * span;
-        const s0 = Math.max(0, Math.floor(t0 * sr));
-        const s1 = Math.min(data.length, Math.max(s0 + 1, Math.ceil(t1 * sr)));
-        const stride = Math.max(1, Math.floor((s1 - s0) / 40));
-
-        let minV = 0;
-        let maxV = 0;
-        for (let i = s0; i < s1; i += stride) {
-          const val = data[i];
-          if (val < minV) minV = val;
-          if (val > maxV) maxV = val;
-        }
-
-        const inSel = sel && x >= selX1 && x <= selX2;
-        const mult = inSel || !sel ? previewGain : 1;
-        const clampedMax = Math.max(-1, Math.min(1, maxV * mult));
-        const clampedMin = Math.max(-1, Math.min(1, minV * mult));
-
-        const top = cy - clampedMax * maxAmp;
-        const bot = cy - clampedMin * maxAmp;
-        const barH = Math.max(1.2, bot - top);
-
-        ctx.fillStyle = inSel ? "#153d32" : "#2ee6a6";
-        ctx.fillRect(x, top, 1, barH);
+    // 1. Soft Premiere Pro-style Waveform Area (top / full)
+    if (showWave && waveAreaH > 20) {
+      if (sel && selX2 > 0 && selX1 < w) {
+        ctx.fillStyle = "#dceaf7";
+        ctx.fillRect(Math.max(0, selX1), 0, Math.min(w, selX2) - Math.max(0, selX1), waveAreaH);
       }
 
-      // Channel badge (L / R)
-      ctx.fillStyle = "rgba(15,23,42,0.8)";
-      ctx.fillRect(8, cy - maxAmp + 4, 18, 16);
-      ctx.strokeStyle = "#334155";
-      ctx.strokeRect(8.5, cy - maxAmp + 4.5, 17, 15);
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "bold 10px ui-monospace, monospace";
-      ctx.fillText(label, 14, cy - maxAmp + 15);
-    };
+      const halfH = waveAreaH / 2;
+      ctx.strokeStyle = "rgba(110,136,166,0.28)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, halfH);
+      ctx.lineTo(w, halfH);
+      ctx.stroke();
 
-    drawChannel(chL, halfH * 0.5, halfH * 0.45, "L");
-    drawChannel(chR, halfH * 1.5, halfH * 0.45, "R");
+      for (const db of [-6, -12, -24]) {
+        const lin = Math.pow(10, db / 20);
+        [halfH * 0.5, halfH * 1.5].forEach((cy) => {
+          const off = lin * halfH * 0.45;
+          ctx.strokeStyle = "rgba(148,163,184,0.1)";
+          ctx.beginPath();
+          ctx.moveTo(0, cy - off);
+          ctx.lineTo(w, cy - off);
+          ctx.moveTo(0, cy + off);
+          ctx.lineTo(w, cy + off);
+          ctx.stroke();
+        });
+      }
+
+      const sr = audioBuffer.sampleRate;
+      const chL = audioBuffer.getChannelData(0);
+      const chR = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : chL;
+      const previewGain = Math.pow(10, pendingGainDb / 20);
+
+      const drawChannel = (data: Float32Array, cy: number, maxAmp: number, label: string) => {
+        ctx.strokeStyle = "rgba(148,175,204,0.24)";
+        ctx.beginPath();
+        ctx.moveTo(0, cy);
+        ctx.lineTo(w, cy);
+        ctx.stroke();
+
+        for (let x = 0; x < w; x++) {
+          const t0 = viewStart + (x / w) * span;
+          const t1 = viewStart + ((x + 1) / w) * span;
+          const s0 = Math.max(0, Math.floor(t0 * sr));
+          const s1 = Math.min(data.length, Math.max(s0 + 1, Math.ceil(t1 * sr)));
+          const stride = Math.max(1, Math.floor((s1 - s0) / 40));
+
+          let minV = 0;
+          let maxV = 0;
+          for (let i = s0; i < s1; i += stride) {
+            const val = data[i];
+            if (val < minV) minV = val;
+            if (val > maxV) maxV = val;
+          }
+
+          const inSel = sel && x >= selX1 && x <= selX2;
+          const mult = inSel || !sel ? previewGain : 1;
+          const clampedMax = Math.max(-1, Math.min(1, maxV * mult));
+          const clampedMin = Math.max(-1, Math.min(1, minV * mult));
+
+          const top = cy - clampedMax * maxAmp;
+          const bot = cy - clampedMin * maxAmp;
+          const barH = Math.max(1.2, bot - top);
+
+          ctx.fillStyle = inSel ? "#1b334c" : "#6ea2d4";
+          ctx.fillRect(x, top, 1, barH);
+        }
+
+        ctx.fillStyle = "rgba(15,23,42,0.78)";
+        ctx.fillRect(8, cy - maxAmp + 4, 18, 15);
+        ctx.strokeStyle = "#36465c";
+        ctx.strokeRect(8.5, cy - maxAmp + 4.5, 17, 14);
+        ctx.fillStyle = "#b5cde6";
+        ctx.font = "bold 9px ui-monospace, monospace";
+        ctx.fillText(label, 14, cy - maxAmp + 14.5);
+      };
+
+      drawChannel(chL, halfH * 0.5, halfH * 0.45, "L");
+      drawChannel(chR, halfH * 1.5, halfH * 0.45, "R");
+    }
+
+    // Divider between Waveform and Audition 1.5 Spectral Pitch Display
+    if (viewMode === "both") {
+      ctx.fillStyle = "#262d3d";
+      ctx.fillRect(0, specTopY, w, 2);
+    }
+
+    // 2. Adobe Audition 1.5 Spectral Frequency / Pitch Display
+    if (showSpectral && specAreaH > 20) {
+      ctx.fillStyle = "#05070e";
+      ctx.fillRect(0, specTopY, w, specAreaH);
+
+      if (spectralData && spectralData.columns > 0) {
+        const dur = Math.max(0.05, spectralData.duration || audioBuffer.duration);
+        const startFrac = Math.max(0, Math.min(0.99, viewStart / dur));
+        const endFrac = Math.max(startFrac + 0.005, Math.min(1, viewEnd / dur));
+        const c0 = Math.floor(startFrac * spectralData.columns);
+        const c1 = Math.max(c0 + 1, Math.min(spectralData.columns, Math.ceil(endFrac * spectralData.columns)));
+        const visCols = Math.max(1, c1 - c0);
+
+        const off = document.createElement("canvas");
+        off.width = visCols;
+        off.height = spectralData.rows;
+        const octx = off.getContext("2d");
+        if (octx) {
+          const img = octx.createImageData(visCols, spectralData.rows);
+          for (let x = 0; x < visCols; x++) {
+            const base = (c0 + x) * spectralData.rows;
+            for (let r = 0; r < spectralData.rows; r++) {
+              const [cr, cg, cb] = auditionHeatColor(spectralData.bins[base + r]);
+              const py = spectralData.rows - 1 - r;
+              const idx = (py * visCols + x) * 4;
+              img.data[idx] = cr;
+              img.data[idx + 1] = cg;
+              img.data[idx + 2] = cb;
+              img.data[idx + 3] = 255;
+            }
+          }
+          octx.putImageData(img, 0, 0);
+          ctx.imageSmoothingEnabled = true;
+          ctx.drawImage(off, 0, specTopY, w, specAreaH);
+        }
+
+        // Frequency reference lines
+        ctx.strokeStyle = "rgba(255,255,255,0.1)";
+        ctx.lineWidth = 0.75;
+        for (const f of [0.22, 0.44, 0.66, 0.84]) {
+          const gy = Math.round(specTopY + specAreaH * (1 - f)) + 0.5;
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(w, gy);
+          ctx.stroke();
+        }
+
+        // Glowing cyan pitch contour trace
+        ctx.strokeStyle = "rgba(103,232,249,0.88)";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        let started = false;
+        for (let x = 0; x < visCols; x++) {
+          const p = spectralData.pitchContour[c0 + x];
+          if (p < 0) {
+            started = false;
+            continue;
+          }
+          const px = (x / Math.max(1, visCols - 1)) * w;
+          const py = specTopY + specAreaH * (1 - p);
+          if (!started) {
+            ctx.moveTo(px, py);
+            started = true;
+          } else {
+            ctx.lineTo(px, py);
+          }
+        }
+        ctx.stroke();
+      }
+
+      // Highlighted selection overlay on spectral view
+      if (sel && selX2 > 0 && selX1 < w) {
+        ctx.fillStyle = "rgba(220,234,247,0.16)";
+        ctx.fillRect(Math.max(0, selX1), specTopY, Math.min(w, selX2) - Math.max(0, selX1), specAreaH);
+      }
+
+      // Spectral badge
+      ctx.fillStyle = "rgba(8,10,18,0.82)";
+      ctx.fillRect(8, specTopY + 6, 128, 16);
+      ctx.strokeStyle = "#48365c";
+      ctx.strokeRect(8.5, specTopY + 6.5, 127, 15);
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "bold 9px ui-monospace, monospace";
+      ctx.fillText("SPECTRAL · PITCH (Hz)", 13, specTopY + 17);
+    }
 
     // Selection edge markers
     if (sel && selX2 > 0 && selX1 < w) {
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#3ea6ff";
       ctx.lineWidth = 1.5;
       if (selX1 >= 0) {
         ctx.beginPath();
@@ -674,10 +812,10 @@ export function AudioWaveformStudio({
     // Playhead line
     if (cursorTime >= viewStart && cursorTime <= viewEnd) {
       const px = ((cursorTime - viewStart) / span) * w;
-      ctx.fillStyle = "#ef4444";
+      ctx.fillStyle = "#3ea6ff";
       ctx.fillRect(px - 0.75, 0, 1.5, h);
     }
-  }, [isOpen, audioBuffer, viewStart, viewEnd, selStart, selEnd, cursorTime, pendingGainDb, normalizedSelection]);
+  }, [isOpen, audioBuffer, viewStart, viewEnd, selStart, selEnd, cursorTime, pendingGainDb, normalizedSelection, viewMode, spectralData]);
 
   // Overview minimap drag/pan/resize
   const handleOverviewPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -938,14 +1076,56 @@ export function AudioWaveformStudio({
             <button
               onClick={handleNormalize}
               title="Normalize peak volume to -1 dB"
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#d2d6e3] hover:text-[#38bdf8] hover:bg-[#1f2432] cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] text-[#d2d6e3] hover:text-[#7eb8ea] hover:bg-[#1f2432] cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Normalize</span>
             </button>
+            <span className="h-3.5 w-px bg-[#252936] mx-1" />
+            <button
+              onClick={handleCleanNoiseAndEcho}
+              disabled={!audioBuffer || processingFx}
+              title="One-Click remove background noise, hum, hiss & room echo"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-[#2f6fa3]/25 hover:bg-[#2f6fa3]/45 border border-[#4c84b3]/50 text-[11px] font-medium text-[#d4e9fa] disabled:opacity-40 cursor-pointer"
+            >
+              <Wand2 className="w-3.5 h-3.5 text-[#7cc2f7]" />
+              <span>{processingFx ? "Working..." : "Clean Noise+Echo"}</span>
+            </button>
+            <button
+              onClick={handlePodcastPro}
+              disabled={!audioBuffer || processingFx}
+              title="One-Click Podcast Studio voice polish (warmth, clarity, compression, limiter)"
+              className="flex items-center gap-1 px-2 py-1 rounded bg-[#3b4b63]/40 hover:bg-[#495f7d]/55 border border-[#617899]/50 text-[11px] font-medium text-[#e2ecf7] disabled:opacity-40 cursor-pointer"
+            >
+              <Mic className="w-3.5 h-3.5 text-[#9bc3e8]" />
+              <span>Podcast Pro</span>
+            </button>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center rounded bg-[#0e1118] border border-[#2a3040] p-0.5 mr-1">
+              {(
+                [
+                  { id: "waveform", label: "Wave" },
+                  { id: "spectral", label: "Pitch" },
+                  { id: "both", label: "Both" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => setViewMode(m.id)}
+                  className={`px-2 py-0.5 rounded-[3px] text-[10px] font-medium cursor-pointer transition-colors ${
+                    viewMode === m.id
+                      ? m.id === "spectral"
+                        ? "bg-[#6d468c] text-[#ffe48c]"
+                        : "bg-[#3b6f9c] text-white"
+                      : "text-[#8e97aa] hover:text-white"
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
             <button
               onClick={() => zoomView(1.38)}
               title="Zoom out (-)"
@@ -1016,12 +1196,12 @@ export function AudioWaveformStudio({
                   onPointerDown={handleRulerPointerDown}
                   className="flex-1 h-full cursor-ew-resize"
                 />
-                <div className="w-9 shrink-0 border-l border-[#232734] flex items-center justify-center text-[9px] font-mono text-[#6d748a]">
-                  dB
+                <div className="w-10 shrink-0 border-l border-[#232734] flex items-center justify-center text-[9px] font-mono text-[#7c879c]">
+                  {viewMode === "spectral" ? "Hz" : viewMode === "both" ? "dB/Hz" : "dB"}
                 </div>
               </div>
 
-              {/* Waveform Canvas + dB Ruler */}
+              {/* Waveform / Spectral Canvas + Right dB / Hz Scale */}
               <div ref={mainWrapRef} className="flex-1 min-h-0 flex relative overflow-hidden">
                 <canvas
                   ref={mainCanvasRef}
@@ -1030,18 +1210,30 @@ export function AudioWaveformStudio({
                   className="flex-1 h-full cursor-text block"
                 />
 
-                {/* Right dB Scale (matching Adobe Audition) */}
-                <div className="w-9 shrink-0 bg-[#0d0f14] border-l border-[#232734] flex flex-col justify-between py-2 text-[9px] font-mono text-[#7e8599] items-end pr-1.5 select-none">
-                  <div className="h-1/2 flex flex-col justify-between items-end pb-1">
-                    {DB_TICKS.map((db) => (
-                      <span key={`l-${db}`}>{db}</span>
-                    ))}
-                  </div>
-                  <div className="h-1/2 flex flex-col justify-between items-end pt-1 border-t border-[#232734]/60 w-full">
-                    {DB_TICKS.map((db) => (
-                      <span key={`r-${db}`}>{db}</span>
-                    ))}
-                  </div>
+                {/* Right dB / Frequency Ruler (matching Adobe Audition 1.5) */}
+                <div className="w-10 shrink-0 bg-[#0d0f14] border-l border-[#232734] flex flex-col justify-between text-[8.5px] font-mono text-[#828ea3] items-end pr-1.5 select-none">
+                  {(viewMode === "waveform" || viewMode === "both") && (
+                    <div
+                      className={`flex flex-col justify-between items-end py-1.5 w-full ${
+                        viewMode === "both" ? "h-[52%]" : "h-full"
+                      }`}
+                    >
+                      {DB_TICKS.slice(0, viewMode === "both" ? 5 : 7).map((db) => (
+                        <span key={`db-${db}`}>{db}</span>
+                      ))}
+                    </div>
+                  )}
+                  {(viewMode === "spectral" || viewMode === "both") && (
+                    <div
+                      className={`flex flex-col justify-between items-end py-1.5 w-full text-[#cbb2e8] ${
+                        viewMode === "both" ? "h-[48%] border-t border-[#262d3d]" : "h-full"
+                      }`}
+                    >
+                      {FREQ_TICKS.slice(0, viewMode === "both" ? 5 : 7).map((hz) => (
+                        <span key={`hz-${hz}`}>{hz}</span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Floating Amplitude Gain HUD Badge (like Audition's floating 0 dB badge) */}

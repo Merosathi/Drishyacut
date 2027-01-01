@@ -19,6 +19,7 @@ import {
   Unlock,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from "lucide-react";
 import {
@@ -86,6 +87,8 @@ interface InspectorPanelProps {
   onDuplicateAudio: (id: string) => void;
   onAutoCrossfadeAudio: () => void;
   onTranscribeAudioTrack: (track: AudioTrackItem) => void;
+  onOneClickCleanAudio?: (trackId: string) => Promise<void> | void;
+  onOpenAuditionEditor?: (track: AudioTrackItem) => void;
 }
 
 const SPEED_OPTIONS = [0.25, 0.5, 1, 1.5, 2, 4];
@@ -137,8 +140,11 @@ export function InspectorPanel({
   onDuplicateAudio,
   onAutoCrossfadeAudio,
   onTranscribeAudioTrack,
+  onOneClickCleanAudio,
+  onOpenAuditionEditor,
 }: InspectorPanelProps) {
   const [internalPanelMode, setInternalPanelMode] = useState<"inspector" | "effect-controls">("inspector");
+  const [cleaningAudio, setCleaningAudio] = useState(false);
   const panelMode = controlledPanelMode ?? internalPanelMode;
   const setPanelMode = onPanelModeChange ?? setInternalPanelMode;
   const imageAssets = mediaLibrary.filter((m) => m.type === "image");
@@ -826,7 +832,70 @@ export function InspectorPanel({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 space-y-5">
-          <div className="text-xs text-[#e0f2fe] font-medium truncate">{track.name}</div>
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs text-[#c9ddf0] font-medium truncate">{track.name}</div>
+            {onOpenAuditionEditor && (
+              <button
+                onClick={() => onOpenAuditionEditor(track)}
+                className="px-2 py-0.5 rounded bg-[#213142] hover:bg-[#2d455e] border border-[#3a5673] text-[10px] font-medium text-[#b8d4ee] shrink-0 cursor-pointer"
+              >
+                Pitch Editor
+              </button>
+            )}
+          </div>
+
+          {/* 1-Click Enhance: Noise + Echo Removal & Podcast Studio */}
+          <div className="rounded-lg bg-[#171c25] border border-[#2c3b4d] p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-[#dceaf7] flex items-center gap-1.5">
+                <Wand2 className="w-3.5 h-3.5 text-[#7fb4e4]" />
+                Quick Audio Repair
+              </span>
+              <span className="text-[9px] font-mono text-[#7c94ad]">1-Click</span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                disabled={cleaningAudio}
+                onClick={async () => {
+                  if (onOneClickCleanAudio) {
+                    setCleaningAudio(true);
+                    try {
+                      await onOneClickCleanAudio(track.id);
+                    } finally {
+                      setCleaningAudio(false);
+                    }
+                  } else {
+                    onUpdateAudio(track.id, { effect: "clean-all", effectIntensity: 80 });
+                  }
+                }}
+                className="py-2 px-2 rounded-md bg-[#2f6fa3] hover:bg-[#3b82bb] disabled:opacity-50 text-white text-[10px] font-semibold flex flex-col items-center gap-0.5 cursor-pointer transition-colors"
+                title="Remove background noise, hum, hiss & room echo in one click and normalize loudness"
+              >
+                <span className="flex items-center gap-1">
+                  <Sparkles className="w-3 h-3" />
+                  {cleaningAudio ? "Cleaning..." : "Clean All"}
+                </span>
+                <span className="text-[8px] font-normal text-[#dceaf7]">Noise + Echo</span>
+              </button>
+              <button
+                onClick={() =>
+                  onUpdateAudio(track.id, { effect: "podcast-studio", effectIntensity: 78 })
+                }
+                className={`py-2 px-2 rounded-md border text-[10px] font-semibold flex flex-col items-center gap-0.5 cursor-pointer transition-colors ${
+                  activeEffect === "podcast-studio"
+                    ? "bg-[#3d5b77] border-[#8cb9e0] text-white"
+                    : "bg-[#1e2632] hover:bg-[#273345] border-[#344457] text-[#cfe2f5]"
+                }`}
+                title="Apply broadcast podcast studio voice EQ, warmth, mud cut, compression & limiter"
+              >
+                <span className="flex items-center gap-1">
+                  <Mic className="w-3 h-3" />
+                  Podcast Pro
+                </span>
+                <span className="text-[8px] font-normal text-[#a5c0db]">Studio Voice</span>
+              </button>
+            </div>
+          </div>
 
           {/* Audio Level / Volume (0% - 200%) */}
           <div className="space-y-2.5">
@@ -950,25 +1019,39 @@ export function InspectorPanel({
             </div>
           </div>
 
-          {/* Audio Effects (EQ / Echo / Reverb / Voice Clear) */}
-          <div className="pt-3 border-t border-[#232734] space-y-2.5">
+          {/* Audio Effects (Cleanup & Restore / Podcast Studio / Creative FX) */}
+          <div className="pt-3 border-t border-[#232734] space-y-3">
             <span className="text-xs font-semibold text-white">Audio Effects</span>
-            <div className="grid grid-cols-2 gap-1.5">
-              {AUDIO_EFFECTS.map((fx) => (
-                <button
-                  key={fx.id}
-                  onClick={() => onUpdateAudio(track.id, { effect: fx.id })}
-                  className={`p-2 rounded-md text-left border cursor-pointer transition-colors ${
-                    activeEffect === fx.id
-                      ? "bg-[#2d9b8f]/20 border-[#2d9b8f] text-white"
-                      : "bg-[#1a1d26] border-[#262a36] text-[#b8bfd2] hover:text-white"
-                  }`}
-                >
-                  <div className="text-[11px] font-medium truncate">{fx.label}</div>
-                  <div className="text-[9px] text-[#7e8599] truncate">{fx.description}</div>
-                </button>
-              ))}
-            </div>
+
+            {(
+              [
+                { key: "clean", title: "Noise & Echo Cleanup" },
+                { key: "podcast", title: "Podcast & Voice Studio" },
+                { key: "creative", title: "Tone & Space FX" },
+              ] as const
+            ).map((group) => (
+              <div key={group.key} className="space-y-1.5">
+                <div className="text-[9px] font-semibold uppercase tracking-wider text-[#7c8ca3]">
+                  {group.title}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {AUDIO_EFFECTS.filter((fx) => fx.category === group.key).map((fx) => (
+                    <button
+                      key={fx.id}
+                      onClick={() => onUpdateAudio(track.id, { effect: fx.id })}
+                      className={`p-2 rounded-md text-left border cursor-pointer transition-colors ${
+                        activeEffect === fx.id
+                          ? "bg-[#2f6fa3]/28 border-[#79add8] text-white"
+                          : "bg-[#191d26] border-[#262d3b] text-[#b8c4d6] hover:text-white hover:border-[#3e5268]"
+                      }`}
+                    >
+                      <div className="text-[11px] font-medium truncate">{fx.label}</div>
+                      <div className="text-[9px] text-[#7c8a9e] truncate">{fx.description}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
 
             {activeEffect !== "none" && (
               <div className="pt-1">

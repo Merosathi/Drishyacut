@@ -39,6 +39,16 @@ import {
 } from "./utils/time";
 import { createMediaCache, getOrLoadVideo } from "./engine/canvasRenderer";
 import { LiveAudioEngine } from "./engine/audioEngine";
+import {
+  applyGainDbToRange,
+  cleanNoiseAndEchoBuffer,
+  decodeUrlToAudioBuffer,
+  deleteRangeFromBuffer,
+  encodeAudioBufferToWav,
+  extractStereoPeaks,
+  fadeRangeInBuffer,
+  silenceRangeInBuffer,
+} from "./utils/audioBufferOps";
 import { TopHeader } from "./components/TopHeader";
 import { AssetSidebar } from "./components/AssetSidebar";
 import { PreviewMonitor } from "./components/PreviewMonitor";
@@ -986,17 +996,72 @@ export default function App() {
     if (targetId) handleDropPayloadOnClip(targetId, payload);
   };
 
+  // Keeps embedded/linked audio locked to its video clip whenever clips reorder, shift, resize, or trim
+  const syncLinkedAudioToClips = useCallback(
+    (
+      prevClips: TimelineClip[],
+      nextClips: TimelineClip[],
+      prevAudios: AudioTrackItem[],
+      options?: { trimmedStartClipId?: string; trimmedStartDelta?: number; matchEndClipId?: string }
+    ): AudioTrackItem[] => {
+      const prevMap = new Map(computeClipTimings(prevClips).map((t) => [t.clip.id, t]));
+      const nextMap = new Map(computeClipTimings(nextClips).map((t) => [t.clip.id, t]));
+      return prevAudios.map((audio) => {
+        if (!audio.linkedClipId) return audio;
+        const prevT = prevMap.get(audio.linkedClipId);
+        const nextT = nextMap.get(audio.linkedClipId);
+        if (!prevT || !nextT) return audio;
+
+        const relOffset = audio.startTime - prevT.startTime;
+        const nextStart = Math.max(0, Number((nextT.startTime + relOffset).toFixed(2)));
+        let nextDur = audio.duration;
+        let nextTrimStart = audio.trimStart || 0;
+
+        if (options?.trimmedStartClipId === audio.linkedClipId && options.trimmedStartDelta) {
+          const cut = options.trimmedStartDelta;
+          nextTrimStart = Number((nextTrimStart + cut * (audio.speed || 1)).toFixed(2));
+          nextDur = Math.max(0.5, Number((audio.duration - cut).toFixed(2)));
+        } else if (options?.matchEndClipId === audio.linkedClipId) {
+          nextDur = Math.max(0.5, Math.min(audio.sourceDuration || nextT.clip.duration, Number(nextT.clip.duration.toFixed(2))));
+        }
+
+        if (
+          nextStart === audio.startTime &&
+          nextDur === audio.duration &&
+          nextTrimStart === (audio.trimStart || 0)
+        ) {
+          return audio;
+        }
+        return {
+          ...audio,
+          startTime: nextStart,
+          duration: nextDur,
+          trimStart: nextTrimStart,
+        };
+      });
+    },
+    []
+  );
+
   const handleUpdateClip = useCallback(
     (id: string, patch: Partial<TimelineClip>, discrete = false) => {
       const key = `clip:${id}:${Object.keys(patch).join(",")}`;
-      const updater = (prev: ProjectState) => ({
-        ...prev,
-        clips: prev.clips.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-      });
+      const updater = (prev: ProjectState) => {
+        const nextClips = prev.clips.map((c) => (c.id === id ? { ...c, ...patch } : c));
+        const durationChanged = patch.duration !== undefined;
+        return {
+          ...prev,
+          clips: nextClips,
+          audioTracks:
+            durationChanged && linkedSelection
+              ? syncLinkedAudioToClips(prev.clips, nextClips, prev.audioTracks, { matchEndClipId: id })
+              : prev.audioTracks,
+        };
+      };
       if (discrete) commitProject(updater, true);
       else commitProjectContinuous(updater, key);
     },
-    [commitProject, commitProjectContinuous]
+    [commitProject, commitProjectContinuous, linkedSelection, syncLinkedAudioToClips]
   );
 
   const handleUpdateLayer = useCallback(
@@ -1077,6 +1142,229 @@ export default function App() {
     }));
     showToast("Applied 0.8s smooth crossfade to all audio");
   }, [commitProject, showToast]);
+
+  const handleOneClickCleanAudio = useCallback(
+    async (trackId: string) => {
+      const target = projectRef.current.audioTracks.find((a) => a.id === trackId);
+      if (!target) return;
+      try {
+        const decoded = await decodeUrlToAudioBuffer(target.url);
+        const cleaned = cleanNoiseAndEchoBuffer(decoded, 0.85);
+        const wavBlob = encodeAudioBufferToWav(cleaned);
+        const nextUrl = URL.createObjectURL(wavBlob);
+        const peaks = extractStereoPeaks(cleaned, 280);
+        commitProject((prev) => ({
+          ...prev,
+          audioTracks: prev.audioTracks.map((a) =>
+            a.id === trackId
+              ? {
+                  ...a,
+                  url: nextUrl,
+                  waveform: peaks.left,
+                  waveformR: peaks.right,
+                  effect: "clean-all",
+                  effectIntensity: 68,
+                }
+              : a
+          ),
+        }));
+        showToast("Cleaned background noise, hum & echo — waveform updated");
+      } catch {
+        handleUpdateAudio(trackId, { effect: "clean-all", effectIntensity: 80 });
+        showToast("Applied live Noise + Echo Cleanup FX");
+      }
+    },
+    [commitProject, handleUpdateAudio, showToast]
+  );
+
+  const getAudioLevels = useCallback(
+    () => audioEngineRef.current?.getMasterLevels() ?? { lDb: -60, rDb: -60 },
+    []
+  );
+
+  // Inline Timeline Stereo Range Editing (Gain dB / Silence / Cut)
+  const mapRangeToBufferSeconds = (
+    target: AudioTrackItem,
+    bufDur: number,
+    startFrac: number,
+    endFrac: number
+  ): [number, number] => {
+    const trim = Math.max(0, target.trimStart || 0);
+    const clipSpan = Math.max(0.05, target.duration || bufDur);
+    const s = Math.max(0, Math.min(bufDur - 0.02, trim + startFrac * clipSpan));
+    const e = Math.max(s + 0.02, Math.min(bufDur, trim + endFrac * clipSpan));
+    return [s, e];
+  };
+
+  const handleApplyAudioRangeGain = useCallback(
+    async (trackId: string, startFrac: number, endFrac: number, gainDb: number) => {
+      const target = projectRef.current.audioTracks.find((a) => a.id === trackId);
+      if (!target || Math.abs(gainDb) < 0.1) return;
+      try {
+        const decoded = await decodeUrlToAudioBuffer(target.url);
+        const [s, e] = mapRangeToBufferSeconds(target, decoded.duration, startFrac, endFrac);
+        const nextBuf = applyGainDbToRange(decoded, gainDb, s, e);
+        const wavBlob = encodeAudioBufferToWav(nextBuf);
+        const nextUrl = URL.createObjectURL(wavBlob);
+        const peaks = extractStereoPeaks(nextBuf, 280);
+        commitProject((prev) => ({
+          ...prev,
+          audioTracks: prev.audioTracks.map((a) =>
+            a.id === trackId
+              ? { ...a, url: nextUrl, waveform: peaks.left, waveformR: peaks.right }
+              : a
+          ),
+        }));
+        showToast(
+          `Applied ${gainDb > 0 ? "+" : ""}${gainDb.toFixed(1)} dB to selected audio range`
+        );
+      } catch {
+        showToast("Could not modify this audio source directly");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  const handleSilenceAudioRange = useCallback(
+    async (trackId: string, startFrac: number, endFrac: number) => {
+      const target = projectRef.current.audioTracks.find((a) => a.id === trackId);
+      if (!target) return;
+      try {
+        const decoded = await decodeUrlToAudioBuffer(target.url);
+        const [s, e] = mapRangeToBufferSeconds(target, decoded.duration, startFrac, endFrac);
+        const nextBuf = silenceRangeInBuffer(decoded, s, e);
+        const wavBlob = encodeAudioBufferToWav(nextBuf);
+        const nextUrl = URL.createObjectURL(wavBlob);
+        const peaks = extractStereoPeaks(nextBuf, 280);
+        commitProject((prev) => ({
+          ...prev,
+          audioTracks: prev.audioTracks.map((a) =>
+            a.id === trackId
+              ? { ...a, url: nextUrl, waveform: peaks.left, waveformR: peaks.right }
+              : a
+          ),
+        }));
+        showToast("Silenced selected stereo audio range");
+      } catch {
+        showToast("Could not silence this audio source directly");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  const handleDeleteAudioRange = useCallback(
+    async (trackId: string, startFrac: number, endFrac: number) => {
+      const target = projectRef.current.audioTracks.find((a) => a.id === trackId);
+      if (!target) return;
+      try {
+        const decoded = await decodeUrlToAudioBuffer(target.url);
+        const [s, e] = mapRangeToBufferSeconds(target, decoded.duration, startFrac, endFrac);
+        const nextBuf = deleteRangeFromBuffer(decoded, s, e);
+        const wavBlob = encodeAudioBufferToWav(nextBuf);
+        const nextUrl = URL.createObjectURL(wavBlob);
+        const peaks = extractStereoPeaks(nextBuf, 280);
+        const targetLane = Math.max(0, target.trackIndex ?? 0);
+        const targetEnd = target.startTime + target.duration;
+        const removedDur = Math.max(0, e - s);
+        const newDur = Math.min(
+          Math.max(0.4, Number((target.duration - removedDur).toFixed(2))),
+          Number(nextBuf.duration.toFixed(2))
+        );
+        const actualRemoved = Math.max(0, target.duration - newDur);
+        commitProject((prev) => ({
+          ...prev,
+          audioTracks: prev.audioTracks.map((a) => {
+            if (a.id === trackId) {
+              return {
+                ...a,
+                url: nextUrl,
+                duration: newDur,
+                sourceDuration: Number(nextBuf.duration.toFixed(2)),
+                waveform: peaks.left,
+                waveformR: peaks.right,
+              };
+            }
+            // Ripple-close any subsequent clips on the same lane so front & back join tightly
+            if (
+              actualRemoved > 0.04 &&
+              Math.max(0, a.trackIndex ?? 0) === targetLane &&
+              a.startTime >= targetEnd - 0.08
+            ) {
+              return {
+                ...a,
+                startTime: Math.max(0, Number((a.startTime - actualRemoved).toFixed(2))),
+              };
+            }
+            return a;
+          }),
+        }));
+        showToast(`Cut ${removedDur.toFixed(1)}s & joined audio`);
+      } catch {
+        showToast("Could not cut this audio source directly");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  // Fade Up (Fade In) or Fade Down (Fade Out) on ANY selected region of an audio clip
+  const handleFadeAudioRange = useCallback(
+    async (
+      trackId: string,
+      startFrac: number,
+      endFrac: number,
+      direction: "in" | "out"
+    ) => {
+      const target = projectRef.current.audioTracks.find((a) => a.id === trackId);
+      if (!target) return;
+      try {
+        const decoded = await decodeUrlToAudioBuffer(target.url);
+        const [s, e] = mapRangeToBufferSeconds(target, decoded.duration, startFrac, endFrac);
+        const nextBuf = fadeRangeInBuffer(decoded, s, e, direction);
+        const wavBlob = encodeAudioBufferToWav(nextBuf);
+        const nextUrl = URL.createObjectURL(wavBlob);
+        const peaks = extractStereoPeaks(nextBuf, 280);
+        commitProject((prev) => ({
+          ...prev,
+          audioTracks: prev.audioTracks.map((a) =>
+            a.id === trackId
+              ? { ...a, url: nextUrl, waveform: peaks.left, waveformR: peaks.right }
+              : a
+          ),
+        }));
+        showToast(
+          direction === "in"
+            ? `Applied Fade In (${(e - s).toFixed(1)}s)`
+            : `Applied Fade Out (${(e - s).toFixed(1)}s)`
+        );
+      } catch {
+        showToast("Could not apply fade to this audio source directly");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  // Ripple-delete an empty gap between audio clips on the same lane so front & back join flush
+  const handleRippleDeleteAudioGap = useCallback(
+    (laneIndex: number, gapStart: number, gapEnd: number) => {
+      const gapDur = gapEnd - gapStart;
+      if (gapDur <= 0.04) return;
+      commitProject((prev) => ({
+        ...prev,
+        audioTracks: prev.audioTracks.map((a) => {
+          if (Math.max(0, a.trackIndex ?? 0) !== laneIndex) return a;
+          if (a.startTime >= gapEnd - 0.05) {
+            return {
+              ...a,
+              startTime: Math.max(0, Number((a.startTime - gapDur).toFixed(2))),
+            };
+          }
+          return a;
+        }),
+      }));
+      showToast(`Closed ${gapDur.toFixed(1)}s gap & joined audio`);
+    },
+    [commitProject, showToast]
+  );
 
   const handleZoomLayer = useCallback(
     (id: string, delta: number) => {
@@ -1321,15 +1609,24 @@ export default function App() {
     const cut = currentTime - active.startTime;
     const nextDur = Math.max(0.5, Number((active.clip.duration - cut).toFixed(2)));
     const nextTrim = active.clip.type === "video" ? active.clip.trimStart + cut * active.clip.speed : 0;
-    commitProject((prev) => ({
-      ...prev,
-      clips: prev.clips.map((c) =>
+    commitProject((prev) => {
+      const nextClips = prev.clips.map((c) =>
         c.id === active.clip.id ? { ...c, duration: nextDur, trimStart: nextTrim } : c
-      ),
-    }));
+      );
+      return {
+        ...prev,
+        clips: nextClips,
+        audioTracks: linkedSelection
+          ? syncLinkedAudioToClips(prev.clips, nextClips, prev.audioTracks, {
+              trimmedStartClipId: active.clip.id,
+              trimmedStartDelta: cut,
+            })
+          : prev.audioTracks,
+      };
+    });
     handleSeek(active.startTime);
     showToast(`Trimmed start by ${cut.toFixed(1)}s`);
-  }, [project.clips, currentTime, commitProject, handleSeek, showToast]);
+  }, [project.clips, currentTime, linkedSelection, commitProject, handleSeek, showToast, syncLinkedAudioToClips]);
 
   // Premiere Pro W: Ripple Trim End of clip to playhead
   const handleTrimEndToPlayhead = useCallback(() => {
@@ -1340,42 +1637,92 @@ export default function App() {
       return;
     }
     const nextDur = Math.max(0.5, Number((currentTime - active.startTime).toFixed(2)));
-    commitProject((prev) => ({
-      ...prev,
-      clips: prev.clips.map((c) => (c.id === active.clip.id ? { ...c, duration: nextDur } : c)),
-    }));
+    commitProject((prev) => {
+      const nextClips = prev.clips.map((c) =>
+        c.id === active.clip.id ? { ...c, duration: nextDur } : c
+      );
+      return {
+        ...prev,
+        clips: nextClips,
+        audioTracks: linkedSelection
+          ? syncLinkedAudioToClips(prev.clips, nextClips, prev.audioTracks, {
+              matchEndClipId: active.clip.id,
+            })
+          : prev.audioTracks,
+      };
+    });
     showToast(`Trimmed end to ${nextDur.toFixed(1)}s`);
-  }, [project.clips, currentTime, commitProject, showToast]);
+  }, [project.clips, currentTime, linkedSelection, commitProject, showToast, syncLinkedAudioToClips]);
 
   const handleDeleteSelected = useCallback(() => {
     if (!selected) return;
     if (selected.kind === "clip") {
-      commitProject((prev) => ({
-        ...prev,
-        clips: prev.clips.filter((c) => c.id !== selected.id),
-        audioTracks: linkedSelection
+      commitProject((prev) => {
+        const nextClips = prev.clips.filter((c) => c.id !== selected.id);
+        const filteredAudios = linkedSelection
           ? prev.audioTracks.filter((a) => a.linkedClipId !== selected.id)
-          : prev.audioTracks,
-      }));
+          : prev.audioTracks;
+        return {
+          ...prev,
+          clips: nextClips,
+          audioTracks: linkedSelection
+            ? syncLinkedAudioToClips(prev.clips, nextClips, filteredAudios)
+            : filteredAudios,
+        };
+      });
     } else if (selected.kind === "layer") {
       commitProject((prev) => ({ ...prev, layers: prev.layers.filter((l) => l.id !== selected.id) }));
     } else if (selected.kind === "text") {
       commitProject((prev) => ({ ...prev, texts: prev.texts.filter((t) => t.id !== selected.id) }));
     } else if (selected.kind === "audio") {
+      let autoJoined = false;
       commitProject((prev) => {
         const target = prev.audioTracks.find((a) => a.id === selected.id);
         const dropClipId = linkedSelection && target?.linkedClipId ? target.linkedClipId : null;
+        let remainingAudios = prev.audioTracks.filter((a) => a.id !== selected.id);
+
+        // Auto ripple-close gap on the same lane when deleting a middle/front audio clip
+        if (target) {
+          const laneIdx = Math.max(0, target.trackIndex ?? 0);
+          const sameLane = remainingAudios
+            .filter((a) => Math.max(0, a.trackIndex ?? 0) === laneIdx)
+            .sort((a, b) => a.startTime - b.startTime);
+          const prevNeighbor = [...sameLane]
+            .reverse()
+            .find((a) => a.startTime + a.duration <= target.startTime + 0.12);
+          const nextNeighbor = sameLane.find(
+            (a) => a.startTime >= target.startTime + target.duration - 0.12
+          );
+
+          if (prevNeighbor && nextNeighbor) {
+            const snapLeft = nextNeighbor.startTime - (prevNeighbor.startTime + prevNeighbor.duration);
+            if (snapLeft > 0.05) {
+              autoJoined = true;
+              remainingAudios = remainingAudios.map((a) =>
+                Math.max(0, a.trackIndex ?? 0) === laneIdx && a.startTime >= nextNeighbor.startTime - 0.05
+                  ? { ...a, startTime: Math.max(0, Number((a.startTime - snapLeft).toFixed(2))) }
+                  : a
+              );
+            }
+          }
+        }
+
+        const nextClips = dropClipId ? prev.clips.filter((c) => c.id !== dropClipId) : prev.clips;
         return {
           ...prev,
-          audioTracks: prev.audioTracks.filter((a) => a.id !== selected.id),
-          clips: dropClipId ? prev.clips.filter((c) => c.id !== dropClipId) : prev.clips,
+          audioTracks:
+            dropClipId && linkedSelection
+              ? syncLinkedAudioToClips(prev.clips, nextClips, remainingAudios)
+              : remainingAudios,
+          clips: nextClips,
         };
       });
+      if (autoJoined) showToast("Deleted audio & joined surrounding clips");
     } else if (selected.kind === "transition") {
       handleUpdateClip(selected.clipId, { transitionOut: { type: "none", duration: 0.5 } });
     }
     setSelected(null);
-  }, [selected, linkedSelection, commitProject, handleUpdateClip]);
+  }, [selected, linkedSelection, commitProject, handleUpdateClip, syncLinkedAudioToClips, showToast]);
 
   const handleDuplicateClip = useCallback((id: string) => {
     const clip = project.clips.find((c) => c.id === id);
@@ -1430,8 +1777,36 @@ export default function App() {
       const copy = [...prev.clips];
       const [moved] = copy.splice(idx, 1);
       copy.splice(target, 0, moved);
-      return { ...prev, clips: copy };
+      return {
+        ...prev,
+        clips: copy,
+        audioTracks: linkedSelection
+          ? syncLinkedAudioToClips(prev.clips, copy, prev.audioTracks)
+          : prev.audioTracks,
+      };
     });
+  };
+
+  const handleReorderClipToIndex = (clipId: string, targetIndex: number) => {
+    commitProject((prev) => {
+      const idx = prev.clips.findIndex((c) => c.id === clipId);
+      if (idx < 0 || targetIndex < 0 || targetIndex >= prev.clips.length || idx === targetIndex) {
+        return prev;
+      }
+      const copy = [...prev.clips];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(targetIndex, 0, moved);
+      return {
+        ...prev,
+        clips: copy,
+        audioTracks: linkedSelection
+          ? syncLinkedAudioToClips(prev.clips, copy, prev.audioTracks)
+          : prev.audioTracks,
+      };
+    });
+    if (linkedSelection) {
+      showToast("Moved video clip with its linked audio");
+    }
   };
 
   const handleInsertCaptionsFromAudio = (
@@ -1783,6 +2158,11 @@ export default function App() {
           onDuplicateAudio={handleDuplicateAudio}
           onAutoCrossfadeAudio={handleAutoCrossfadeAudio}
           onTranscribeAudioTrack={(track) => setExternalTranscribeTarget(track)}
+          onOneClickCleanAudio={handleOneClickCleanAudio}
+          onOpenAuditionEditor={(track) => {
+            setIsPlaying(false);
+            setEditingAudioTrackId(track.id);
+          }}
         />
       </div>
 
@@ -1820,6 +2200,7 @@ export default function App() {
         onDeleteMarker={handleDeleteMarker}
         onDeleteSelected={handleDeleteSelected}
         onMoveClipOrder={handleMoveClipOrder}
+        onReorderClipToIndex={handleReorderClipToIndex}
         onResizeClipDuration={(id, newDuration) => handleUpdateClip(id, { duration: newDuration })}
         onUpdateLayerTiming={(id, startTime, duration) => handleUpdateLayer(id, { startTime, duration })}
         onUpdateTextTiming={(id, startTime, duration) => handleUpdateText(id, { startTime, duration })}
@@ -1841,6 +2222,13 @@ export default function App() {
           setIsPlaying(false);
           setEditingAudioTrackId(track.id);
         }}
+        onApplyAudioRangeGain={handleApplyAudioRangeGain}
+        onSilenceAudioRange={handleSilenceAudioRange}
+        onDeleteAudioRange={handleDeleteAudioRange}
+        onFadeAudioRange={handleFadeAudioRange}
+        onRippleDeleteAudioGap={handleRippleDeleteAudioGap}
+        isPlaying={isPlaying}
+        getAudioLevels={getAudioLevels}
       />
 
       <ExportModal

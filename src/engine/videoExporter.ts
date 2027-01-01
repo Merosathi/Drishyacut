@@ -165,16 +165,61 @@ function attachTempCanvasToDom(canvas: HTMLCanvasElement): () => void {
   };
 }
 
+async function waitForDecodedFrame(
+  vid: HTMLVideoElement,
+  maxWaitMs = 42
+): Promise<void> {
+  const rvfc = (
+    vid as HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (id: number) => void;
+    }
+  ).requestVideoFrameCallback;
+
+  if (typeof rvfc === "function") {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = window.setTimeout(finish, maxWaitMs);
+      try {
+        rvfc.call(vid, finish);
+      } catch {
+        finish();
+      }
+    });
+    return;
+  }
+
+  // Fallback: yield one compositor paint so GPU video texture updates before drawImage
+  await new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, maxWaitMs);
+    requestAnimationFrame(finish);
+  });
+}
+
 async function seekVideoAndWait(
   vid: HTMLVideoElement,
   targetTime: number,
-  toleranceSec = 0.025,
-  timeoutMs = 850
+  toleranceSec = 0.008,
+  timeoutMs = 1100,
+  ensureFrameUploaded = false
 ): Promise<void> {
   if (vid.readyState < 1) return;
   const clamped =
     Number.isFinite(vid.duration) && vid.duration > 0
-      ? Math.max(0, Math.min(vid.duration - 0.01, targetTime))
+      ? Math.max(0, Math.min(vid.duration - 0.008, targetTime))
       : Math.max(0, targetTime);
   if (Math.abs(vid.currentTime - clamped) <= toleranceSec && vid.readyState >= 2) return;
   await new Promise<void>((resolve) => {
@@ -196,6 +241,9 @@ async function seekVideoAndWait(
       done();
     }
   });
+  if (ensureFrameUploaded && vid.readyState >= 2) {
+    await waitForDecodedFrame(vid, 36);
+  }
 }
 
 async function preloadProjectMedia(project: ProjectState) {
@@ -512,12 +560,12 @@ async function findSupportedVideoEncoderConfig(
   }
 
   const avcCandidates = [
-    "avc1.640034", // High L5.2 (4K60)
-    "avc1.640033", // High L5.1 (4K30)
-    "avc1.64002a", // High L4.2 (1080p60)
-    "avc1.640028", // High L4.0 (1080p30)
-    "avc1.4d002a", // Main L4.2
-    "avc1.4d0028", // Main L4.0
+    "avc1.4d0034", // Main L5.2 (4K60 — broad player compatibility)
+    "avc1.4d0033", // Main L5.1 (4K30)
+    "avc1.4d002a", // Main L4.2 (1080p60)
+    "avc1.4d0028", // Main L4.0 (1080p30)
+    "avc1.64002a", // High L4.2
+    "avc1.640028", // High L4.0
     "avc1.42001f", // Baseline L3.1
   ];
 
@@ -536,7 +584,8 @@ async function findSupportedVideoEncoderConfig(
         bitrate: bitrateBps,
         framerate: fps,
         bitrateMode: "variable",
-        latencyMode: "quality",
+        // "realtime" prevents B-frame reordering so mp4-muxer gets strictly monotonic PTS/DTS (zero stutter/zigzag)
+        latencyMode: "realtime",
         ...(muxerCodec === "avc"
           ? { avc: { format: "avc" as const } }
           : { hevc: { format: "hevc" as const } }),
@@ -641,8 +690,10 @@ async function exportProjectToWebCodecsMp4(
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
+  const detachCanvas = attachTempCanvasToDom(canvas);
   const ctx = canvas.getContext("2d", { alpha: false });
   if (!ctx) {
+    detachCanvas();
     disposeMediaCache(cache);
     throw new Error("Unable to initialize export canvas.");
   }
@@ -692,6 +743,7 @@ async function exportProjectToWebCodecsMp4(
           }
         : {}),
       fastStart: "in-memory",
+      firstTimestampBehavior: "offset",
     });
 
     videoEncoder = new VideoEncoder({
@@ -757,18 +809,20 @@ async function exportProjectToWebCodecsMp4(
         audioEncoder.encode(audioData);
         audioData.close();
 
-        if (audioEncoder.encodeQueueSize > 32) {
+        if (audioEncoder.encodeQueueSize > 24) {
           await new Promise<void>((r) => setTimeout(r, 4));
         }
       }
+      // Flush all AAC audio packets cleanly before decoding video frames so encoders never contend
+      await audioEncoder.flush();
     }
 
-    // 3. Deterministically seek, paint, and encode every single video frame
+    // 3. Deterministically seek, wait for decoded GPU frame, paint, and encode every single video frame
     const timings = computeClipTimings(project.clips);
     const exportTexts = options.includeCaptions === false ? [] : project.texts;
     const totalFrames = Math.max(1, Math.round(exportDuration * fps));
-    const frameDurationUs = Math.round(1_000_000 / fps);
-    const keyframeEvery = Math.max(15, fps * 2);
+    const keyframeEvery = Math.max(15, fps); // 1-second GOP for instant, stutter-free playback & seeking
+    const seekTolerance = Math.min(0.004, 0.25 / fps);
     let lastProgressReport = 0;
     const loopStartWall = performance.now();
 
@@ -779,25 +833,35 @@ async function exportProjectToWebCodecsMp4(
       const localSec = frameIdx / fps;
       const t = Math.min(rangeEnd, rangeStart + localSec);
 
-      // Deduplicate active video seek targets per URL so split clips sharing a URL never collide
+      // Exact integer-microsecond PTS & duration prevent rounding drift across thousands of frames
+      const timestampUs = Math.round((frameIdx * 1_000_000) / fps);
+      const nextTimestampUs = Math.round(((frameIdx + 1) * 1_000_000) / fps);
+      const exactFrameDurationUs = Math.max(1, nextTimestampUs - timestampUs);
+
+      // Deduplicate active video seek targets per URL; strict [start, end) prevents snap-back at cut boundaries
       const seekTargets = new Map<string, number>();
       for (const timing of timings) {
         const clip = timing.clip;
         if (clip.type !== "video") continue;
-        // Include tiny overlap margin for crossfade/dissolve transitions
-        if (t >= timing.startTime - 0.02 && t <= timing.endTime + 0.02) {
+        const inTransitionOut =
+          clip.transitionOut.type !== "none" &&
+          t >= timing.endTime - timing.transitionOutDuration &&
+          t <= timing.endTime + 0.01;
+        const inMainRange = t >= timing.startTime && t < timing.endTime;
+        if (inMainRange || inTransitionOut) {
           const rate = Math.max(0.25, Math.min(4, clip.speed || 1));
           const target =
             (clip.trimStart || 0) +
             Math.max(0, Math.min(clip.duration, t - timing.startTime)) * rate;
-          if (!seekTargets.has(clip.url)) {
+          // Prefer the active clip currently owning t when two split clips share a URL
+          if (inMainRange || !seekTargets.has(clip.url)) {
             seekTargets.set(clip.url, target);
           }
         }
       }
       for (const layer of project.layers || []) {
         if (layer.type !== "video" || !layer.visible) continue;
-        if (t >= layer.startTime - 0.02 && t <= layer.startTime + layer.duration + 0.02) {
+        if (t >= layer.startTime && t < layer.startTime + layer.duration) {
           const target =
             (layer.trimStart || 0) + Math.max(0, Math.min(layer.duration, t - layer.startTime));
           if (!seekTargets.has(layer.url)) {
@@ -811,7 +875,7 @@ async function exportProjectToWebCodecsMp4(
           Array.from(seekTargets.entries()).map(async ([url, target]) => {
             const vid = cache.videos.get(url);
             if (vid) {
-              await seekVideoAndWait(vid, target, 0.014, 900);
+              await seekVideoAndWait(vid, target, seekTolerance, 1100, true);
             }
           })
         );
@@ -833,10 +897,9 @@ async function exportProjectToWebCodecsMp4(
         isExporting: true,
       });
 
-      const timestampUs = Math.round(localSec * 1_000_000);
       const frame = new VideoFrame(canvas, {
         timestamp: timestampUs,
-        duration: frameDurationUs,
+        duration: exactFrameDurationUs,
       });
       try {
         videoEncoder.encode(frame, { keyFrame: frameIdx % keyframeEvery === 0 });
@@ -844,8 +907,8 @@ async function exportProjectToWebCodecsMp4(
         frame.close();
       }
 
-      // Backpressure guard keeps memory flat on long 1080p/4K exports
-      while (videoEncoder.encodeQueueSize > 8 && !encoderError && !options.signal?.aborted) {
+      // Backpressure guard keeps memory flat and pacing steady on long 1080p/4K exports
+      while (videoEncoder.encodeQueueSize > 6 && !encoderError && !options.signal?.aborted) {
         await new Promise<void>((r) => setTimeout(r, 6));
       }
 
@@ -857,8 +920,7 @@ async function exportProjectToWebCodecsMp4(
         const elapsedWall = (now - loopStartWall) / 1000;
         const etaSec = frac > 0.03 ? Math.max(0, Math.ceil((elapsedWall / frac) * (1 - frac))) : 0;
         options.onProgress(pct, Math.min(exportDuration, localSec), exportDuration, etaSec);
-      } else if (frameIdx % 4 === 0) {
-        // Yield briefly to keep UI responsive
+      } else if (frameIdx % 3 === 0) {
         await new Promise<void>((r) => setTimeout(r, 0));
       }
     }
@@ -868,9 +930,6 @@ async function exportProjectToWebCodecsMp4(
 
     options.onProgress(98, exportDuration, exportDuration, 0);
     await videoEncoder.flush();
-    if (audioEncoder) {
-      await audioEncoder.flush();
-    }
     muxer.finalize();
 
     const blob = new Blob([target.buffer], { type: "video/mp4" });
@@ -899,6 +958,7 @@ async function exportProjectToWebCodecsMp4(
     } catch {
       // ignore
     }
+    detachCanvas();
     disposeMediaCache(cache);
   }
 }
@@ -1209,7 +1269,7 @@ async function exportProjectToMediaRecorder(
               ? Math.max(0, Math.min(vid.duration - 0.01, target))
               : Math.max(0, target);
 
-          if (Math.abs(vid.currentTime - clamped) > 0.4 && !vid.seeking) {
+          if (Math.abs(vid.currentTime - clamped) > 1.2 && !vid.seeking) {
             try {
               vid.currentTime = clamped;
             } catch {
@@ -1237,7 +1297,7 @@ async function exportProjectToMediaRecorder(
         if (active) {
           playingUrls.add(layer.url);
           const target = layer.trimStart + Math.max(0, t - layer.startTime);
-          if (Math.abs(vid.currentTime - target) > 0.4 && !vid.seeking) {
+          if (Math.abs(vid.currentTime - target) > 1.2 && !vid.seeking) {
             try {
               vid.currentTime = Math.min(vid.duration || target, target);
             } catch {

@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  GripHorizontal,
   Layers,
   Link2,
   Lock,
@@ -16,14 +17,20 @@ import {
   Scissors,
   Sparkles,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Type,
   Unlink2,
   Unlock,
   Video,
+  Volume2,
+  VolumeX,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { AudioWaveformCanvas, WaveformTone } from "./AudioWaveformCanvas";
+import { AudioLayerViewMode, AudioWaveformCanvas, WaveformTone } from "./AudioWaveformCanvas";
+import { StereoLevelMeter } from "./StereoLevelMeter";
 import {
   AudioLaneState,
   AudioTrackItem,
@@ -43,62 +50,73 @@ interface AudioLaneTheme {
   badgeBg: string;
   badgeText: string;
   clipBg: string;
+  clipBgSelected: string;
+  clipHeaderBg: string;
+  clipHeaderBgSelected: string;
   clipBorder: string;
-  clipBorderHover: string;
-  clipSelectedRing: string;
+  clipBorderSelected: string;
   labelText: string;
-  chipBg: string;
+  labelTextSelected: string;
   dropBg: string;
 }
 
+/** Soft Adobe Premiere Pro-inspired muted clip palettes (gentle on eyes during long edits) */
 const AUDIO_LANE_THEMES: AudioLaneTheme[] = [
   {
     tone: "blue",
-    badgeBg: "bg-[#256fa8]",
+    badgeBg: "bg-[#2f6fa3]",
     badgeText: "text-white",
-    clipBg: "bg-[#163042]",
-    clipBorder: "border-[#3a7ca5]",
-    clipBorderHover: "hover:border-[#5fb3e8]",
-    clipSelectedRing: "ring-2 ring-[#7cc4f0] border-[#8fd0f5]",
-    labelText: "text-[#e1f1fb]",
-    chipBg: "bg-[#0d1f2b]/80",
-    dropBg: "bg-[#256fa8]/18",
+    clipBg: "bg-[#6589aa]",
+    clipBgSelected: "bg-[#c9ddf0]",
+    clipHeaderBg: "bg-[#7ea0be]",
+    clipHeaderBgSelected: "bg-[#dceaf7]",
+    clipBorder: "border-[#4b6c8b] hover:border-[#8eb2d2]",
+    clipBorderSelected: "border-[#eef5fc] ring-1 ring-[#6fb0eb]",
+    labelText: "text-[#0e2030]",
+    labelTextSelected: "text-[#0b1b29]",
+    dropBg: "bg-[#4f86b5]/20",
   },
   {
     tone: "green",
-    badgeBg: "bg-[#227a57]",
+    badgeBg: "bg-[#2d7a64]",
     badgeText: "text-white",
-    clipBg: "bg-[#142f26]",
-    clipBorder: "border-[#2c8f68]",
-    clipBorderHover: "hover:border-[#42d69b]",
-    clipSelectedRing: "ring-2 ring-[#5ee0ab] border-[#7be6ba]",
-    labelText: "text-[#ddf8ec]",
-    chipBg: "bg-[#0b1d17]/80",
-    dropBg: "bg-[#227a57]/18",
+    clipBg: "bg-[#5f9282]",
+    clipBgSelected: "bg-[#c6e4da]",
+    clipHeaderBg: "bg-[#78aa9a]",
+    clipHeaderBgSelected: "bg-[#d9efe8]",
+    clipBorder: "border-[#457264] hover:border-[#8abcae]",
+    clipBorderSelected: "border-[#edf8f4] ring-1 ring-[#66c2a5]",
+    labelText: "text-[#0c241d]",
+    labelTextSelected: "text-[#0a1d17]",
+    dropBg: "bg-[#3f8f76]/20",
   },
   {
     tone: "teal",
-    badgeBg: "bg-[#246f73]",
+    badgeBg: "bg-[#2d6f7a]",
     badgeText: "text-white",
-    clipBg: "bg-[#152e31]",
-    clipBorder: "border-[#2d8589]",
-    clipBorderHover: "hover:border-[#4cc3c7]",
-    clipSelectedRing: "ring-2 ring-[#69d2d6] border-[#88dde0]",
-    labelText: "text-[#dcf5f6]",
-    chipBg: "bg-[#0c1d1f]/80",
-    dropBg: "bg-[#246f73]/18",
+    clipBg: "bg-[#618e96]",
+    clipBgSelected: "bg-[#c8e2e7]",
+    clipHeaderBg: "bg-[#7aa4ad]",
+    clipHeaderBgSelected: "bg-[#dceff2]",
+    clipBorder: "border-[#476d74] hover:border-[#8fb8c0]",
+    clipBorderSelected: "border-[#edf7f9] ring-1 ring-[#63b3c2]",
+    labelText: "text-[#0e2226]",
+    labelTextSelected: "text-[#0b1b1e]",
+    dropBg: "bg-[#3d8895]/20",
   },
   {
     tone: "indigo",
-    badgeBg: "bg-[#495596]",
+    badgeBg: "bg-[#505b8f]",
     badgeText: "text-white",
-    clipBg: "bg-[#22243a]",
-    clipBorder: "border-[#5260a8]",
-    clipBorderHover: "hover:border-[#8ea2f5]",
-    clipSelectedRing: "ring-2 ring-[#9eb0f7] border-[#b7c4fa]",
-    labelText: "text-[#e7ebfe]",
-    chipBg: "bg-[#141624]/80",
-    dropBg: "bg-[#495596]/18",
+    clipBg: "bg-[#7880aa]",
+    clipBgSelected: "bg-[#d2d6ec]",
+    clipHeaderBg: "bg-[#9097be]",
+    clipHeaderBgSelected: "bg-[#e3e6f5]",
+    clipBorder: "border-[#596088] hover:border-[#a5abd0]",
+    clipBorderSelected: "border-[#f1f2fb] ring-1 ring-[#8a94cc]",
+    labelText: "text-[#14172b]",
+    labelTextSelected: "text-[#101324]",
+    dropBg: "bg-[#646fa8]/20",
   },
 ];
 
@@ -134,6 +152,7 @@ interface TimelinePanelProps {
   onDeleteMarker: (id: string) => void;
   onDeleteSelected: () => void;
   onMoveClipOrder: (clipId: string, direction: -1 | 1) => void;
+  onReorderClipToIndex?: (clipId: string, targetIndex: number) => void;
   onResizeClipDuration: (clipId: string, newDuration: number) => void;
   onUpdateLayerTiming: (id: string, startTime: number, duration: number) => void;
   onUpdateTextTiming: (id: string, startTime: number, duration: number) => void;
@@ -147,6 +166,35 @@ interface TimelinePanelProps {
   onDropPayloadOnLayerTrack: (payload: DragPayload, dropTime: number) => void;
   onDropPayloadOnTrack: (payload: DragPayload) => void;
   onOpenAudioEditor?: (track: AudioTrackItem) => void;
+  onApplyAudioRangeGain?: (
+    trackId: string,
+    startFrac: number,
+    endFrac: number,
+    gainDb: number
+  ) => Promise<void> | void;
+  onSilenceAudioRange?: (
+    trackId: string,
+    startFrac: number,
+    endFrac: number
+  ) => Promise<void> | void;
+  onDeleteAudioRange?: (
+    trackId: string,
+    startFrac: number,
+    endFrac: number
+  ) => Promise<void> | void;
+  onFadeAudioRange?: (
+    trackId: string,
+    startFrac: number,
+    endFrac: number,
+    direction: "in" | "out"
+  ) => Promise<void> | void;
+  onRippleDeleteAudioGap?: (
+    laneIndex: number,
+    gapStart: number,
+    gapEnd: number
+  ) => void;
+  isPlaying?: boolean;
+  getAudioLevels?: () => { lDb: number; rDb: number };
 }
 
 export function TimelinePanel({
@@ -177,6 +225,7 @@ export function TimelinePanel({
   onDeleteMarker,
   onDeleteSelected,
   onMoveClipOrder,
+  onReorderClipToIndex,
   onResizeClipDuration,
   onUpdateLayerTiming,
   onUpdateTextTiming,
@@ -190,6 +239,13 @@ export function TimelinePanel({
   onDropPayloadOnLayerTrack,
   onDropPayloadOnTrack,
   onOpenAudioEditor,
+  onApplyAudioRangeGain,
+  onSilenceAudioRange,
+  onDeleteAudioRange,
+  onFadeAudioRange,
+  onRippleDeleteAudioGap,
+  isPlaying = false,
+  getAudioLevels,
 }: TimelinePanelProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rulerRef = useRef<HTMLDivElement | null>(null);
@@ -198,11 +254,30 @@ export function TimelinePanel({
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
   const [dragHoverAudioLane, setDragHoverAudioLane] = useState<number | null>(null);
   const [razorHoverTime, setRazorHoverTime] = useState<number | null>(null);
+  const [audioViewMode, setAudioViewMode] = useState<AudioLayerViewMode>("waveform");
+  const [audioSel, setAudioSel] = useState<{
+    trackId: string;
+    startFrac: number;
+    endFrac: number;
+  } | null>(null);
+  const [selectedGap, setSelectedGap] = useState<{
+    laneIdx: number;
+    startTime: number;
+    endTime: number;
+  } | null>(null);
+  const [pendingRangeGainDb, setPendingRangeGainDb] = useState(0);
+  const [rangeBusy, setRangeBusy] = useState(false);
+  const [videoDrag, setVideoDrag] = useState<{
+    clipId: string;
+    active: boolean;
+    dx: number;
+    insertIndex: number;
+  } | null>(null);
   const [trackHeights, setTrackHeights] = useState({
-    text: 32,
-    layer: 36,
+    text: 28,
+    layer: 34,
     video: 56,
-    audio: 48,
+    audio: 96,
   });
 
   const resolvedAudioLaneCount = useMemo(() => {
@@ -224,7 +299,8 @@ export function TimelinePanel({
     const startY = e.clientY;
     const startH = trackHeights[key];
     const onMove = (ev: PointerEvent) => {
-      const nextH = Math.max(32, Math.min(180, Math.round(startH + (ev.clientY - startY))));
+      const maxH = key === "audio" ? 220 : 180;
+      const nextH = Math.max(32, Math.min(maxH, Math.round(startH + (ev.clientY - startY))));
       setTrackHeights((prev) => ({ ...prev, [key]: nextH }));
     };
     const onUp = () => {
@@ -407,6 +483,214 @@ export function TimelinePanel({
     window.addEventListener("pointerup", onUp);
   };
 
+  // Drag-to-reorder a video clip (keeps linked audio synced in App.tsx)
+  const startVideoClipDrag = (
+    e: React.PointerEvent,
+    clip: TimelineClip,
+    clipIdx: number
+  ) => {
+    if (e.button !== 0 || timelineTool === "razor" || trackControls.videoLocked) return;
+    if (!onReorderClipToIndex || clips.length < 2) return;
+    const startX = e.clientX;
+    let moved = false;
+    let latestInsertIdx = clipIdx;
+
+    const computeInsertIndex = (clientX: number): number => {
+      const el = rulerRef.current;
+      if (!el) return clipIdx;
+      const timelineX = clientX - el.getBoundingClientRect().left;
+      const t = timelineX / zoom;
+      for (let i = 0; i < clipTimings.length; i++) {
+        const mid = (clipTimings[i].startTime + clipTimings[i].endTime) * 0.5;
+        if (t < mid) return i;
+      }
+      return clipTimings.length - 1;
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (!moved && Math.abs(dx) < 6) return;
+      moved = true;
+      const nextIdx = computeInsertIndex(ev.clientX);
+      latestInsertIdx = nextIdx;
+      setVideoDrag({ clipId: clip.id, active: true, dx, insertIndex: nextIdx });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (moved) {
+        onSelect({ kind: "clip", id: clip.id });
+        if (latestInsertIdx !== clipIdx) {
+          onReorderClipToIndex(clip.id, latestInsertIdx);
+        }
+      }
+      setVideoDrag(null);
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  // Drag directly inside stereo L/R waveform body to select an Audition-style time region
+  const startAudioRangeSelect = (
+    e: React.PointerEvent<HTMLDivElement>,
+    item: AudioTrackItem
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    if (timelineTool === "razor") {
+      const el = rulerRef.current;
+      if (el) {
+        const rect = el.getBoundingClientRect();
+        const t = Math.max(0, Math.min(totalDuration, (e.clientX - rect.left) / zoom));
+        onSplitAtTime(t);
+      }
+      return;
+    }
+
+    onSelect({ kind: "audio", id: item.id });
+    const laneIdx = Math.max(0, item.trackIndex ?? 0);
+    if (trackControls.audioLocked || audioLaneStates[laneIdx]?.locked) return;
+
+    const clipEl = e.currentTarget;
+    const rect = clipEl.getBoundingClientRect();
+    const fracFromX = (clientX: number) =>
+      Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+
+    const anchorFrac = fracFromX(e.clientX);
+    let dragged = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const curFrac = fracFromX(ev.clientX);
+      if (!dragged && Math.abs(ev.clientX - e.clientX) < 3) return;
+      dragged = true;
+      const startFrac = Math.min(anchorFrac, curFrac);
+      const endFrac = Math.max(anchorFrac, curFrac);
+      setAudioSel({ trackId: item.id, startFrac, endFrac });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      if (!dragged) {
+        // Simple click seeks playhead to exact spot inside the stereo waveform & clears tiny selection
+        onSeek(Math.max(0, Math.min(totalDuration, item.startTime + anchorFrac * item.duration)));
+        setAudioSel((prev) => (prev?.trackId === item.id ? null : prev));
+        setPendingRangeGainDb(0);
+      }
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const clearAudioSelection = () => {
+    setAudioSel(null);
+    setPendingRangeGainDb(0);
+  };
+
+  const selectEntireAudioClip = (item: AudioTrackItem) => {
+    onSelect({ kind: "audio", id: item.id });
+    setAudioSel({ trackId: item.id, startFrac: 0, endFrac: 1 });
+    setPendingRangeGainDb(0);
+  };
+
+  const zoomToAudioSelection = (item: AudioTrackItem) => {
+    if (!audioSel || audioSel.trackId !== item.id || !scrollRef.current) return;
+    const selDur = Math.max(0.15, (audioSel.endFrac - audioSel.startFrac) * item.duration);
+    const viewW = Math.max(320, scrollRef.current.clientWidth - 40);
+    const nextZoom = Math.max(12, Math.min(600, Math.round((viewW * 0.7) / selDur)));
+    const centerT =
+      item.startTime + ((audioSel.startFrac + audioSel.endFrac) * 0.5) * item.duration;
+    onZoomChange(nextZoom);
+    requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollLeft = Math.max(0, centerT * nextZoom - viewW * 0.5);
+      }
+    });
+  };
+
+  const runRangeGainApply = async (trackId: string) => {
+    if (!audioSel || audioSel.trackId !== trackId || !onApplyAudioRangeGain) return;
+    if (Math.abs(pendingRangeGainDb) < 0.1 || rangeBusy) return;
+    setRangeBusy(true);
+    try {
+      await onApplyAudioRangeGain(trackId, audioSel.startFrac, audioSel.endFrac, pendingRangeGainDb);
+      setPendingRangeGainDb(0);
+    } finally {
+      setRangeBusy(false);
+    }
+  };
+
+  const runRangeSilence = async (trackId: string) => {
+    if (!audioSel || audioSel.trackId !== trackId || !onSilenceAudioRange || rangeBusy) return;
+    setRangeBusy(true);
+    try {
+      await onSilenceAudioRange(trackId, audioSel.startFrac, audioSel.endFrac);
+    } finally {
+      setRangeBusy(false);
+    }
+  };
+
+  const runRangeDelete = async (trackId: string) => {
+    if (!audioSel || audioSel.trackId !== trackId || !onDeleteAudioRange || rangeBusy) return;
+    setRangeBusy(true);
+    try {
+      await onDeleteAudioRange(trackId, audioSel.startFrac, audioSel.endFrac);
+      clearAudioSelection();
+    } finally {
+      setRangeBusy(false);
+    }
+  };
+
+  const runRangeFade = async (trackId: string, direction: "in" | "out") => {
+    if (!audioSel || audioSel.trackId !== trackId || !onFadeAudioRange || rangeBusy) return;
+    setRangeBusy(true);
+    try {
+      await onFadeAudioRange(trackId, audioSel.startFrac, audioSel.endFrac, direction);
+    } finally {
+      setRangeBusy(false);
+    }
+  };
+
+  const closeSelectedGap = () => {
+    if (!selectedGap || !onRippleDeleteAudioGap) return;
+    onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+    setSelectedGap(null);
+  };
+
+  // Clear gap selection whenever user selects any clip/layer/text/audio
+  useEffect(() => {
+    if (selected && selectedGap) {
+      setSelectedGap(null);
+    }
+  }, [selected, selectedGap]);
+
+  // Press Delete / Backspace to ripple-close the highlighted audio gap (Premiere Pro style)
+  useEffect(() => {
+    if (!selectedGap || !onRippleDeleteAudioGap) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target as HTMLElement | null)?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        e.stopPropagation();
+        onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+        setSelectedGap(null);
+      } else if (e.key === "Escape") {
+        setSelectedGap(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [selectedGap, onRippleDeleteAudioGap]);
+
   const parseDragPayload = (e: React.DragEvent): DragPayload | null => {
     const raw = e.dataTransfer.getData("application/x-drishya");
     if (!raw) return null;
@@ -421,7 +705,7 @@ export function TimelinePanel({
     selected?.kind === "clip" ? clips.findIndex((c) => c.id === selected.id) : -1;
 
   return (
-    <section className="h-[316px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
+    <section className="h-[358px] shrink-0 bg-[#111319] border-t border-[#232734] flex flex-col select-none">
       {/* Desktop Editing Toolbar */}
       <div className="h-9 shrink-0 px-3 border-b border-[#212531] flex items-center justify-between gap-2 overflow-x-auto">
         <div className="flex items-center gap-0.5 shrink-0">
@@ -536,6 +820,33 @@ export function TimelinePanel({
             </button>
           )}
 
+          {/* Wave | Pitch toggle (Premiere Pro Waveform vs Adobe Audition 1.5 Spectral Pitch View) */}
+          <div
+            className="flex items-center rounded bg-[#181b21] border border-[#2a2f3a] p-0.5 ml-1 shrink-0"
+            title="Switch audio layer display between Premiere Waveform and Adobe Audition 1.5 Pitch/Spectral view"
+          >
+            <button
+              onClick={() => setAudioViewMode("waveform")}
+              className={`px-2 py-0.5 rounded-[3px] text-[10px] font-medium cursor-pointer transition-colors ${
+                audioViewMode === "waveform"
+                  ? "bg-[#3b6f9c] text-white"
+                  : "text-[#8e97aa] hover:text-white"
+              }`}
+            >
+              Wave
+            </button>
+            <button
+              onClick={() => setAudioViewMode("spectral")}
+              className={`px-2 py-0.5 rounded-[3px] text-[10px] font-medium cursor-pointer transition-colors ${
+                audioViewMode === "spectral"
+                  ? "bg-[#6d468c] text-[#ffe48c]"
+                  : "text-[#8e97aa] hover:text-white"
+              }`}
+            >
+              Pitch
+            </button>
+          </div>
+
           {onOpenAudioEditor && audioTracks.length > 0 && (
             <button
               onClick={() => {
@@ -544,11 +855,11 @@ export function TimelinePanel({
                   audioTracks[0];
                 if (target) onOpenAudioEditor(target);
               }}
-              title="Open Audio Waveform Editor (Audition-style stereo editor)"
-              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#52c99d] hover:text-white hover:bg-[#1f4d3b]/50 whitespace-nowrap cursor-pointer"
+              title="Open Audio Waveform Editor (Adobe Audition 1.5 style stereo + spectral editor)"
+              className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#8dbde3] hover:text-white hover:bg-[#223446] whitespace-nowrap cursor-pointer"
             >
               <AudioWaveform className="w-3.5 h-3.5" />
-              <span>Wave Editor</span>
+              <span>Audition</span>
             </button>
           )}
 
@@ -574,13 +885,16 @@ export function TimelinePanel({
           )}
 
           <button
-            onClick={onDeleteSelected}
-            disabled={!selected}
-            title="Delete selected (Del)"
+            onClick={() => {
+              if (selectedGap) closeSelectedGap();
+              else onDeleteSelected();
+            }}
+            disabled={!selected && !selectedGap}
+            title={selectedGap ? "Delete selected gap & join audio (Del)" : "Delete selected (Del)"}
             className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-red-400 hover:bg-[#1e222e] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Delete</span>
+            <span className="hidden sm:inline">{selectedGap ? "Close Gap" : "Delete"}</span>
           </button>
         </div>
 
@@ -1029,9 +1343,13 @@ export function TimelinePanel({
                 const transLabel = TRANSITION_PRESETS.find((p) => p.id === clip.transitionOut.type)?.label || "";
                 const fxCount = clip.effects?.length || 0;
 
+                const hasLinkedAudio = audioTracks.some((a) => a.linkedClipId === clip.id);
+                const isDraggingThis = videoDrag?.active && videoDrag.clipId === clip.id;
+
                 return (
                   <React.Fragment key={clip.id}>
                     <div
+                      onPointerDown={(e) => startVideoClipDrag(e, clip, index)}
                       onClick={(e) => {
                         if (timelineTool === "razor" && rulerRef.current) {
                           e.stopPropagation();
@@ -1042,7 +1360,7 @@ export function TimelinePanel({
                         }
                         onSelect({ kind: "clip", id: clip.id });
                       }}
-                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Click to select · C for Razor Cut"})`}
+                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Drag to reorder (linked audio moves together) · C for Razor Cut"})`}
                       onDragOver={(e) => {
                         if (e.dataTransfer.types.includes("application/x-drishya")) {
                           e.preventDefault();
@@ -1058,9 +1376,17 @@ export function TimelinePanel({
                         const payload = parseDragPayload(e);
                         if (payload) onDropPayloadOnClip(clip.id, payload);
                       }}
-                      style={{ left, width }}
-                      className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden transition-all group ${
-                        timelineTool === "razor" ? "cursor-crosshair" : "cursor-pointer"
+                      style={{
+                        left,
+                        width,
+                        transform: isDraggingThis ? `translateX(${videoDrag.dx}px)` : undefined,
+                      }}
+                      className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden group ${
+                        isDraggingThis
+                          ? "opacity-80 scale-[1.02] z-30 shadow-xl ring-2 ring-[#3ea6ff] cursor-grabbing"
+                          : "transition-shadow"
+                      } ${
+                        timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
                       } ${
                         isDropTarget
                           ? "ring-2 ring-[#2d9b8f] z-20 brightness-125"
@@ -1073,6 +1399,14 @@ export function TimelinePanel({
                         <video src={clip.url} muted className="w-full h-full object-cover opacity-80 pointer-events-none" />
                       ) : (
                         <img src={clip.url} alt={clip.name} referrerPolicy="no-referrer" className="w-full h-full object-cover opacity-80 pointer-events-none" />
+                      )}
+                      {hasLinkedAudio && linkedSelection && (
+                        <span
+                          title="Linked to audio track — moving this video moves its audio together"
+                          className="absolute top-1 right-2.5 z-10 inline-flex items-center justify-center w-4 h-4 rounded bg-[#0c1a26]/85 border border-[#3ea6ff]/50 text-[#7cc4ff] pointer-events-none"
+                        >
+                          <Link2 className="w-2.5 h-2.5" />
+                        </span>
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-black/35 pointer-events-none" />
 
@@ -1154,100 +1488,393 @@ export function TimelinePanel({
                   </React.Fragment>
                 );
               })}
+              {/* Visual drop insertion indicator while reordering a video clip */}
+              {videoDrag?.active && clipTimings[videoDrag.insertIndex] && (
+                <div
+                  style={{
+                    left:
+                      (videoDrag.insertIndex >
+                      clipTimings.findIndex((t) => t.clip.id === videoDrag.clipId)
+                        ? clipTimings[videoDrag.insertIndex].endTime
+                        : clipTimings[videoDrag.insertIndex].startTime) * zoom,
+                  }}
+                  className="absolute top-0.5 bottom-0.5 w-[3px] -ml-[1.5px] bg-[#3ea6ff] rounded-full shadow-[0_0_8px_rgba(62,166,255,0.8)] pointer-events-none z-40"
+                />
+              )}
             </div>
 
-            {/* Multi-Layer Audio Tracks (A1 / A2 / A3+) with calm broadcast NLE waveforms */}
+            {/* Multi-Layer Audio Tracks (A1 / A2 / A3+) — Audition-style Stacked Stereo L / R Frame */}
             {Array.from({ length: resolvedAudioLaneCount }).map((_, laneIdx) => {
               const theme = getAudioLaneTheme(laneIdx);
               const laneState = audioLaneStates[laneIdx] || { muted: false, solo: false, locked: false };
-              const laneTracks = audioTracks.filter((tr) => Math.max(0, tr.trackIndex ?? 0) === laneIdx);
+              const laneTracks = audioTracks
+                .filter((tr) => Math.max(0, tr.trackIndex ?? 0) === laneIdx)
+                .sort((a, b) => a.startTime - b.startTime);
               const laneDimmed =
                 trackControls.audioMuted ||
                 laneState.muted ||
                 (anyLaneSolo && !laneState.solo);
+
+              // Compute clickable empty gaps between consecutive clips on this audio lane
+              const laneGaps: Array<{ startTime: number; endTime: number; duration: number }> = [];
+              let runningEnd = 0;
+              for (let gi = 0; gi < laneTracks.length; gi++) {
+                const tr = laneTracks[gi];
+                if (gi > 0 && tr.startTime > runningEnd + 0.08) {
+                  laneGaps.push({
+                    startTime: runningEnd,
+                    endTime: tr.startTime,
+                    duration: tr.startTime - runningEnd,
+                  });
+                }
+                runningEnd = Math.max(runningEnd, tr.startTime + tr.duration);
+              }
 
               return (
                 <div
                   key={`lane-a-${laneIdx}`}
                   style={{ height: trackHeights.audio }}
                   className={`relative border-b border-[#191d27] transition-colors ${
-                    dragHoverAudioLane === laneIdx ? theme.dropBg : laneIdx % 2 === 1 ? "bg-[#0d1016]" : ""
+                    dragHoverAudioLane === laneIdx ? theme.dropBg : laneIdx % 2 === 1 ? "bg-[#0a0d14]" : "bg-[#070a10]"
                   } ${laneDimmed ? "opacity-45" : ""}`}
                 >
                   {laneTracks.length === 0 && (
                     <div className="h-full flex items-center px-3 text-[10px] text-[#3a4256] pointer-events-none">
                       {laneIdx === 0
-                        ? "A1 · Dialogue / main audio"
+                        ? "A1 · Dialogue / Stereo L+R waveform"
                         : laneIdx === 1
                         ? "A2 · Music bed (drag audio here)"
                         : `A${laneIdx + 1} · Sound effects / extra layer`}
                     </div>
                   )}
 
+                  {/* Clickable Premiere-style Audio Gap Zones (Click + Delete to join front & back audio) */}
+                  {onRippleDeleteAudioGap &&
+                    !laneState.locked &&
+                    !trackControls.audioLocked &&
+                    laneGaps.map((gap) => {
+                      const gapLeft = gap.startTime * zoom;
+                      const gapWidth = Math.max(10, gap.duration * zoom);
+                      const isGapSel =
+                        selectedGap?.laneIdx === laneIdx &&
+                        Math.abs(selectedGap.startTime - gap.startTime) < 0.05;
+                      return (
+                        <div
+                          key={`gap-${laneIdx}-${gap.startTime.toFixed(2)}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            onSelect(null);
+                            clearAudioSelection();
+                            setSelectedGap({
+                              laneIdx,
+                              startTime: gap.startTime,
+                              endTime: gap.endTime,
+                            });
+                          }}
+                          title={`Empty gap (${gap.duration.toFixed(1)}s) — Click to select, then press Delete to close gap & join audio`}
+                          style={{
+                            left: gapLeft,
+                            width: gapWidth,
+                            backgroundImage: isGapSel
+                              ? "repeating-linear-gradient(-45deg, rgba(62,166,255,0.22), rgba(62,166,255,0.22) 6px, rgba(16,32,48,0.28) 6px, rgba(16,32,48,0.28) 12px)"
+                              : undefined,
+                          }}
+                          className={`absolute top-[4px] bottom-[4px] rounded-[2px] flex items-center justify-center cursor-pointer transition-all group/gap ${
+                            isGapSel
+                              ? "border border-[#7cc4ff] ring-1 ring-[#3ea6ff]/70 z-10"
+                              : "border border-transparent hover:border-dashed hover:border-[#3ea6ff]/50 hover:bg-[#3ea6ff]/10"
+                          }`}
+                        >
+                          {isGapSel ? (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRippleDeleteAudioGap(laneIdx, gap.startTime, gap.endTime);
+                                setSelectedGap(null);
+                              }}
+                              title="Close gap & join front/back audio (Delete)"
+                              className="px-2 py-1 rounded bg-[#0c1c2c]/95 hover:bg-[#194a73] border border-[#62b5ff] text-[9.5px] font-semibold text-[#e6f3ff] shadow whitespace-nowrap cursor-pointer flex items-center gap-1"
+                            >
+                              <Trash2 className="w-2.5 h-2.5 text-[#7cc4ff]" />
+                              <span>Join ({gap.duration.toFixed(1)}s)</span>
+                            </button>
+                          ) : (
+                            gapWidth >= 46 && (
+                              <span className="opacity-0 group-hover/gap:opacity-100 text-[9px] font-mono text-[#7cc4ff] bg-[#0a1320]/85 px-1.5 py-0.5 rounded pointer-events-none transition-opacity whitespace-nowrap">
+                                Gap · {gap.duration.toFixed(1)}s
+                              </span>
+                            )
+                          )}
+                        </div>
+                      );
+                    })}
+
                   {laneTracks.map((track) => {
                     const left = track.startTime * zoom;
-                    const width = Math.max(36, track.duration * zoom);
+                    const width = Math.max(40, track.duration * zoom);
                     const isSelected =
                       (selected?.kind === "audio" && selected.id === track.id) ||
                       Boolean(linkedSelection && selected?.kind === "clip" && track.linkedClipId === selected.id);
                     const fiPct = track.duration > 0 ? Math.min(45, ((track.fadeIn || 0) / track.duration) * 100) : 0;
                     const foPct = track.duration > 0 ? Math.min(45, ((track.fadeOut || 0) / track.duration) * 100) : 0;
+                    const isSpectral = audioViewMode === "spectral";
+                    const headerH = 17;
+                    const trackSel =
+                      audioSel && audioSel.trackId === track.id && audioSel.endFrac - audioSel.startFrac > 0.004
+                        ? { startFrac: audioSel.startFrac, endFrac: audioSel.endFrac }
+                        : null;
+                    const selDurSec = trackSel ? (trackSel.endFrac - trackSel.startFrac) * track.duration : 0;
+                    const selCenterPx = trackSel
+                      ? ((trackSel.startFrac + trackSel.endFrac) * 0.5) * width
+                      : width * 0.5;
+                    const hudCenterPx =
+                      width < 320
+                        ? width * 0.5
+                        : Math.max(160, Math.min(width - 160, selCenterPx));
+                    const volDb =
+                      (track.volume ?? 100) <= 0
+                        ? "-∞"
+                        : `${(20 * Math.log10((track.volume ?? 100) / 100)) >= 0 ? "+" : ""}${(20 * Math.log10((track.volume ?? 100) / 100)).toFixed(1)} dB`;
+
+                    const fxLabel =
+                      track.effect === "clean-all"
+                        ? "CLEAN"
+                        : track.effect === "podcast-studio"
+                        ? "POD"
+                        : track.effect === "podcast-warm"
+                        ? "FM"
+                        : track.effect === "podcast-crisp"
+                        ? "NEWS"
+                        : track.effect && track.effect !== "none"
+                        ? track.effect.split("-")[0].toUpperCase()
+                        : "";
 
                     return (
                       <div
                         key={track.id}
-                        onPointerDown={(e) => startAudioDrag(e, track, "move")}
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          if (onOpenAudioEditor) onOpenAudioEditor(track);
-                        }}
-                        title={`${track.name} (A${laneIdx + 1})\nStart: ${formatShortTime(track.startTime)}\nEnd: ${formatShortTime(track.startTime + track.duration)}\nDuration: ${track.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Drag horizontally to move · Drag vertically to change lane · Double-click for Wave Editor"})`}
                         style={{ left, width }}
-                        className={`absolute top-1 bottom-1 rounded-[5px] ${theme.clipBg} border px-1.5 flex items-center overflow-hidden transition-shadow ${
-                          timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
-                        } ${
-                          isSelected
-                            ? `${theme.clipSelectedRing} z-10`
-                            : `${theme.clipBorder} ${theme.clipBorderHover}`
+                        className={`absolute top-[2px] bottom-[2px] rounded-[3px] border overflow-visible transition-shadow group ${
+                          isSpectral
+                            ? isSelected
+                              ? "bg-[#060811] border-[#ffe48c] ring-1 ring-[#67e8f9] z-20"
+                              : "bg-[#060811] border-[#31384d] hover:border-[#6d82b0]"
+                            : isSelected
+                            ? "bg-[#080b12] border-[#6ea2d4] ring-1 ring-[#3ea6ff]/80 z-20"
+                            : "bg-[#080b12] border-[#253042] hover:border-[#4b6587]"
                         } ${track.muted ? "opacity-40" : ""}`}
                       >
-                        <AudioWaveformCanvas
-                          waveform={track.waveform || []}
-                          waveformR={track.waveformR}
-                          widthPx={width}
-                          heightPx={Math.max(24, trackHeights.audio - 10)}
-                          volume={track.volume ?? 100}
-                          muted={track.muted || laneDimmed}
-                          variant="timeline"
-                          tone={theme.tone}
-                        />
-
-                        {fiPct > 1 && (
-                          <div
-                            className="absolute left-0 top-0 bottom-0 pointer-events-none bg-gradient-to-r from-black/60 to-transparent"
-                            style={{ width: `${fiPct}%` }}
+                        {/* Inner clipped stereo waveform frame */}
+                        <div className="relative w-full h-full rounded-[2px] overflow-hidden">
+                          <AudioWaveformCanvas
+                            waveform={track.waveform || []}
+                            waveformR={track.waveformR}
+                            widthPx={width}
+                            heightPx={Math.max(28, trackHeights.audio - 6)}
+                            volume={track.volume ?? 100}
+                            muted={track.muted || laneDimmed}
+                            variant="timeline"
+                            tone={theme.tone}
+                            selected={isSelected}
+                            viewMode={audioViewMode}
+                            audioUrl={track.url}
+                            trimStartSec={track.trimStart || 0}
+                            durationSec={track.duration}
+                            sourceDurationSec={track.sourceDuration || track.duration}
+                            selectionRange={trackSel}
+                            previewGainDb={trackSel ? pendingRangeGainDb : 0}
+                            topOffsetPx={headerH}
                           />
-                        )}
-                        {foPct > 1 && (
-                          <div
-                            className="absolute right-0 top-0 bottom-0 pointer-events-none bg-gradient-to-l from-black/60 to-transparent"
-                            style={{ width: `${foPct}%` }}
-                          />
-                        )}
 
-                        <div className="relative z-10 flex items-center justify-between w-full gap-1 pointer-events-none self-start pt-0.5">
-                          <span className={`text-[10px] font-medium ${theme.labelText} ${theme.chipBg} px-1 py-px rounded truncate`}>
-                            {track.name}
-                          </span>
-                          <span className={`text-[9px] font-mono ${theme.labelText}/85 ${theme.chipBg} px-1 py-px rounded shrink-0`}>
-                            {track.effect && track.effect !== "none" ? `${track.effect.split("-")[0]} · ` : ""}
-                            {track.volume}%
-                          </span>
+                          {fiPct > 1 && (
+                            <div
+                              className="absolute left-0 top-[17px] bottom-0 pointer-events-none bg-gradient-to-r from-black/60 to-transparent"
+                              style={{ width: `${fiPct}%` }}
+                            />
+                          )}
+                          {foPct > 1 && (
+                            <div
+                              className="absolute right-0 top-[17px] bottom-0 pointer-events-none bg-gradient-to-l from-black/60 to-transparent"
+                              style={{ width: `${foPct}%` }}
+                            />
+                          )}
+
+                          {/* Interactive Stereo Waveform Selection Surface (drag to select range, click to seek, dbl-click for full Audition modal) */}
+                          <div
+                            onPointerDown={(e) => startAudioRangeSelect(e, track)}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (onOpenAudioEditor) onOpenAudioEditor(track);
+                            }}
+                            title={`Drag on waveform to select range · Click to seek · Double-click for full Audition Editor`}
+                            className={`absolute left-0 right-2 bottom-0 ${
+                              timelineTool === "razor" ? "cursor-crosshair" : "cursor-text"
+                            }`}
+                            style={{ top: headerH }}
+                          />
+
+                          {/* Clip Header Strip (Drag THIS strip horizontally to move, vertically to change lane A1/A2/A3+) */}
+                          <div
+                            onPointerDown={(e) => startAudioDrag(e, track, "move")}
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              if (onOpenAudioEditor) onOpenAudioEditor(track);
+                            }}
+                            title={`${track.name} (A${laneIdx + 1})\nDrag this bar to move horizontally or across A1 / A2 / A3+ lanes`}
+                            className={`absolute top-0 left-0 right-0 h-[17px] px-1.5 flex items-center justify-between gap-1 border-b border-white/10 ${
+                              timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+                            } ${
+                              isSpectral
+                                ? "bg-[#0d111d] text-[#dbeafe]"
+                                : isSelected
+                                ? "bg-[#1a2b3f] text-[#eaf4ff]"
+                                : "bg-[#111926] text-[#9fb8d1] hover:bg-[#162233]"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              <GripHorizontal className="w-2.5 h-2.5 opacity-60 shrink-0" />
+                              {track.linkedClipId && linkedSelection && (
+                                <Link2
+                                  className="w-2.5 h-2.5 text-[#3ea6ff] shrink-0"
+                                  aria-label="Linked to video clip"
+                                />
+                              )}
+                              <span className="text-[10px] font-medium leading-none truncate">
+                                {track.name}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              {width >= 110 && (
+                                <button
+                                  type="button"
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    selectEntireAudioClip(track);
+                                  }}
+                                  title="Select entire audio clip for dB gain / Silence / Cut"
+                                  className="px-1 py-[1px] rounded text-[8.5px] font-semibold bg-[#223247] hover:bg-[#315072] text-[#b9d7f5] cursor-pointer transition-colors"
+                                >
+                                  All
+                                </button>
+                              )}
+                              <span className="text-[9px] font-mono leading-none opacity-90">
+                                {fxLabel ? `${fxLabel} · ` : ""}
+                                {volDb}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Right-edge trim handle */}
+                          <div
+                            onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
+                            title="Drag to trim audio clip length"
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-[#3ea6ff]/50 transition-colors"
+                          />
                         </div>
-                        <div
-                          onPointerDown={(e) => startAudioDrag(e, track, "resize-right")}
-                          className="absolute right-0 top-0 bottom-0 w-2 cursor-col-resize hover:bg-white/35 transition-colors"
-                        />
+
+                        {/* Floating Audition Gain & Range Action Pill (matches Screenshot 2!) */}
+                        {trackSel && (
+                          <div
+                            onPointerDown={(e) => e.stopPropagation()}
+                            style={{ left: hudCenterPx }}
+                            className="absolute -top-9 -translate-x-1/2 z-40 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#131926]/95 border border-[#3a4d66] shadow-xl backdrop-blur-sm whitespace-nowrap"
+                          >
+                            <Volume2 className="w-3.5 h-3.5 text-[#38d39f] shrink-0" />
+                            <input
+                              type="range"
+                              min={-24}
+                              max={12}
+                              step={0.5}
+                              value={pendingRangeGainDb}
+                              onChange={(e) => setPendingRangeGainDb(parseFloat(e.target.value))}
+                              className="studio-slider w-20"
+                              title="Preview dB gain on selected stereo region"
+                            />
+                            <span className="font-mono text-[10px] font-semibold text-white min-w-[42px] text-right">
+                              {pendingRangeGainDb > 0
+                                ? `+${pendingRangeGainDb.toFixed(1)}`
+                                : pendingRangeGainDb.toFixed(1)}{" "}
+                              dB
+                            </span>
+                            <button
+                              type="button"
+                              disabled={Math.abs(pendingRangeGainDb) < 0.1 || rangeBusy}
+                              onClick={() => runRangeGainApply(track.id)}
+                              className="px-2 py-0.5 rounded bg-[#2e8f6e] hover:bg-[#39aa83] text-white text-[9.5px] font-bold disabled:opacity-35 cursor-pointer"
+                            >
+                              Apply
+                            </button>
+                            <span className="h-3 w-px bg-[#2b374a]" />
+                            <span className="text-[9.5px] font-mono text-[#8fb4d9]">
+                              {selDurSec.toFixed(1)}s
+                            </span>
+                            {onFadeAudioRange && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={rangeBusy}
+                                  onClick={() => runRangeFade(track.id, "in")}
+                                  title="Fade Up (Fade In) across selected audio region"
+                                  className="px-1.5 py-0.5 rounded hover:bg-[#1f3b31] text-[#6ee7b7] hover:text-white cursor-pointer disabled:opacity-40 flex items-center gap-0.5 text-[9px] font-medium"
+                                >
+                                  <TrendingUp className="w-3 h-3" />
+                                  <span>In</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={rangeBusy}
+                                  onClick={() => runRangeFade(track.id, "out")}
+                                  title="Fade Down (Fade Out) across selected audio region"
+                                  className="px-1.5 py-0.5 rounded hover:bg-[#3d2d1d] text-[#fcd34d] hover:text-white cursor-pointer disabled:opacity-40 flex items-center gap-0.5 text-[9px] font-medium"
+                                >
+                                  <TrendingDown className="w-3 h-3" />
+                                  <span>Out</span>
+                                </button>
+                              </>
+                            )}
+                            {onSilenceAudioRange && (
+                              <button
+                                type="button"
+                                disabled={rangeBusy}
+                                onClick={() => runRangeSilence(track.id)}
+                                title="Silence selected audio region"
+                                className="p-1 rounded hover:bg-[#233145] text-[#cbd5e1] hover:text-white cursor-pointer disabled:opacity-40"
+                              >
+                                <VolumeX className="w-3 h-3" />
+                              </button>
+                            )}
+                            {onDeleteAudioRange && (
+                              <button
+                                type="button"
+                                disabled={rangeBusy}
+                                onClick={() => runRangeDelete(track.id)}
+                                title="Cut selected audio region & join remaining parts"
+                                className="p-1 rounded hover:bg-[#3a2224] text-[#fca5a5] hover:text-red-300 cursor-pointer disabled:opacity-40"
+                              >
+                                <Scissors className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => zoomToAudioSelection(track)}
+                              title="Zoom to selected region"
+                              className="p-1 rounded hover:bg-[#233145] text-[#7cc4ff] hover:text-white cursor-pointer"
+                            >
+                              <ZoomIn className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={clearAudioSelection}
+                              title="Clear selection"
+                              className="p-0.5 rounded hover:bg-[#233145] text-[#8d9cb3] hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1256,9 +1883,13 @@ export function TimelinePanel({
             })}
 
             {onAddAudioLane && (
-              <div className="h-7 border-b border-[#191d27] flex items-center px-3 text-[10px] text-[#4b546b]">
+              <div className="h-7 border-b border-[#191d27] flex items-center px-3 text-[10px] text-[#555e73]">
                 <Music className="w-3 h-3 mr-1.5 opacity-60" />
-                <span>Drag audio clips vertically across A1 / A2 / A3 lanes to layer dialogue, music & SFX</span>
+                <span>
+                  {audioViewMode === "spectral"
+                    ? "Pitch view (Audition 1.5 style): Low bass at bottom · High treble at top · Cyan line = vocal pitch"
+                    : "Stereo L/R frame: Drag waveform to select & adjust dB · Drag clip header to move lanes · Drag video clip to reorder with linked audio"}
+                </span>
               </div>
             )}
 
@@ -1274,15 +1905,21 @@ export function TimelinePanel({
               </div>
             )}
 
-            {/* Playhead */}
+            {/* Premiere Pro-style cyan-blue Playhead */}
             <div
               style={{ left: currentTime * zoom }}
-              className="absolute top-0 bottom-0 w-[2px] bg-[#e85d35] pointer-events-none z-30"
+              className="absolute top-0 bottom-0 w-[1.5px] bg-[#3ea6ff] pointer-events-none z-30 shadow-[0_0_6px_rgba(62,166,255,0.45)]"
             >
-              <div className="w-3 h-3 -ml-[5px] bg-[#e85d35] rounded-b-sm" />
+              <div className="w-2.5 h-3 -ml-[4.5px] bg-[#3ea6ff] rounded-b-[2px]" />
             </div>
           </div>
         </div>
+
+        {/* Premiere Pro-style Vertical Stereo dB Audio Level Meter */}
+        <StereoLevelMeter
+          isPlaying={isPlaying}
+          getLevels={getAudioLevels ?? (() => ({ lDb: -60, rDb: -60 }))}
+        />
       </div>
     </section>
   );
