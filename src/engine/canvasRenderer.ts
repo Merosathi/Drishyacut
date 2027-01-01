@@ -49,13 +49,14 @@ function getHiddenMediaPool(): HTMLElement | null {
     pool.id = "drishyacut-media-pool";
     pool.setAttribute("aria-hidden", "true");
     pool.style.position = "fixed";
-    pool.style.left = "-9999px";
-    pool.style.top = "0";
-    pool.style.width = "1px";
-    pool.style.height = "1px";
+    pool.style.left = "0";
+    pool.style.bottom = "0";
+    pool.style.width = "2px";
+    pool.style.height = "2px";
     pool.style.overflow = "hidden";
-    pool.style.opacity = "0";
+    pool.style.opacity = "0.001";
     pool.style.pointerEvents = "none";
+    pool.style.zIndex = "-1";
     document.body.appendChild(pool);
   }
   return pool;
