@@ -58,6 +58,7 @@ import {
   getPreviewAudioContext,
   playArrivalChime,
 } from "../utils/mapChimeAudio";
+import { GeocodePlaceItem, PointSearchCard } from "./PointSearchCard";
 
 interface GeocodeSearchItem {
   id: string;
@@ -260,6 +261,7 @@ export function LocationStudioModal({
 
   // Location / GPS state
   const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsPinId, setGpsPinId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -613,6 +615,122 @@ export function LocationStudioModal({
         routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
       };
     });
+  };
+
+  // Add unlimited sequential Point 1, Point 2, Point 3... cards
+  const handleAddBlankPoint = () => {
+    const idx = scene.pins.length;
+    const last = scene.pins[idx - 1];
+    const newPin: LocationPin = {
+      id: uid("pin"),
+      label: `Point ${idx + 1}`,
+      detail: "Search or pick location",
+      lat: last ? Number((last.lat + 0.06).toFixed(5)) : scene.centerLat,
+      lng: last ? Number((last.lng + 0.09).toFixed(5)) : scene.centerLng,
+      color: PIN_COLORS[idx % PIN_COLORS.length],
+      style: "pin",
+      calloutOffset: { x: idx % 2 === 0 ? -170 : 170, y: -90 },
+    };
+    setScene((prev) => {
+      const nextPins = [...prev.pins, newPin];
+      const frame = computeFramingForPins(nextPins, prev.zoom);
+      return {
+        ...prev,
+        centerLat: frame?.centerLat ?? prev.centerLat,
+        centerLng: frame?.centerLng ?? prev.centerLng,
+        zoom: frame?.zoom ?? prev.zoom,
+        pins: nextPins,
+        routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
+      };
+    });
+    flashStatus(`Added Point ${idx + 1} — search a location right inside it!`);
+  };
+
+  // Picking a location RIGHT INSIDE a Point card updates it, auto-connects route, frames all points & AUTO-ANIMATES!
+  const handleSelectPointLocation = (pinId: string, item: GeocodePlaceItem) => {
+    const stopIdx = Math.max(0, scene.pins.findIndex((p) => p.id === pinId));
+    setScene((prev) => {
+      const nextPins = prev.pins.map((p) =>
+        p.id === pinId
+          ? {
+              ...p,
+              label: item.name,
+              detail: [item.district, item.country].filter(Boolean).join(", ") || `${item.lat.toFixed(3)}, ${item.lng.toFixed(3)}`,
+              district: item.district,
+              country: item.country,
+              lat: item.lat,
+              lng: item.lng,
+            }
+          : p
+      );
+      const nextRoutes =
+        prev.autoConnectPins && nextPins.length >= 2
+          ? syncRouteWithPins(prev, nextPins)
+          : prev.routes;
+      const frame = computeFramingForPins(nextPins, prev.zoom);
+      return {
+        ...prev,
+        centerLat: frame?.centerLat ?? item.lat,
+        centerLng: frame?.centerLng ?? item.lng,
+        zoom: frame?.zoom ?? prev.zoom,
+        startZoom: Math.min((frame?.zoom ?? prev.zoom) - 1.5, 9.2),
+        pins: nextPins,
+        routes: nextRoutes,
+        text: {
+          ...prev.text,
+          placeName: item.name,
+          district: item.district || prev.text.district,
+          country: item.country || prev.text.country,
+        },
+      };
+    });
+    const ctx = getPreviewAudioContext();
+    if (ctx && soundCfg.enabled && soundCfg.style !== "off") {
+      playArrivalChime(ctx, ctx.destination, soundCfg.style, soundCfg.volume * 0.7, stopIdx);
+    }
+    replayAnimation();
+    flashStatus(`Point ${stopIdx + 1}: ${item.name} — auto-animating!`);
+  };
+
+  // Turn on GPS location directly for a specific Point card & AUTO-ANIMATE!
+  const handleUseGpsForPoint = (pinId: string) => {
+    if (!("geolocation" in navigator)) {
+      flashStatus("Location access is not supported in this browser.");
+      return;
+    }
+    setGpsPinId(pinId);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        let item: GeocodePlaceItem = {
+          id: `gps_${Date.now()}`,
+          name: "My Location",
+          displayName: `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+          lat,
+          lng,
+          district: "",
+          country: "",
+          type: "gps",
+        };
+        try {
+          const res = await fetch(`/api/geocode/reverse?lat=${lat}&lng=${lng}`);
+          if (res.ok) {
+            const { result } = (await res.json()) as { result?: GeocodePlaceItem };
+            if (result) item = { ...result, lat, lng };
+          }
+        } catch {
+          // Fallback to coordinates
+        }
+        setGpsPinId(null);
+        handleSelectPointLocation(pinId, item);
+      },
+      () => {
+        setGpsPinId(null);
+        flashStatus("Could not detect GPS location. Type a place name instead.");
+      },
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 }
+    );
   };
 
   const getCanvasPoint = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1173,14 +1291,79 @@ export function LocationStudioModal({
 
           {/* Left Tool Inspector Panel */}
           <div className="w-[320px] shrink-0 bg-[#121621] border-r border-[#23293a] overflow-y-auto p-3 space-y-3">
-            {/* SEARCH & SEQUENTIAL PINS TAB */}
+            {/* ALL-IN-ONE BUILDER TAB (Template + Map + Points with inline Search/GPS + Text) */}
             {activeTab === "search" && (
               <div className="space-y-3.5">
-                {/* Enable Live GPS Location Button */}
+                {/* 1. Template & Map Style right at top */}
+                <div className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2.5">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                        Template
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("templates")}
+                        className="text-[10px] text-[#38bdf8] hover:underline cursor-pointer"
+                      >
+                        Browse visual
+                      </button>
+                    </div>
+                    <select
+                      value={scene.templateId}
+                      onChange={(e) => applyTemplate(e.target.value as LocationTemplateId)}
+                      className="w-full bg-[#0b0f18] border border-[#2a334a] focus:border-[#38bdf8] rounded-lg px-2 py-1.5 text-xs font-medium text-white outline-none cursor-pointer"
+                    >
+                      {LOCATION_TEMPLATES.map((tpl) => (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2] mb-1">
+                      Map Style
+                    </span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(
+                        [
+                          { id: "dark", label: "Dark" },
+                          { id: "satellite", label: "Sat" },
+                          { id: "street", label: "Road" },
+                          { id: "topo", label: "Map" },
+                          { id: "custom", label: "Img" },
+                        ] as Array<{ id: MapStyleId; label: string }>
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            if (m.id === "custom" && !scene.customMapUrl) {
+                              fileInputRef.current?.click();
+                              return;
+                            }
+                            setScene((prev) => ({ ...prev, mapStyle: m.id }));
+                          }}
+                          className={`py-1 rounded-md text-[10px] font-semibold border cursor-pointer transition-colors ${
+                            scene.mapStyle === m.id
+                              ? "bg-[#1c324a] border-[#38bdf8] text-[#e0f2fe]"
+                              : "bg-[#0c1018] border-[#252e42] text-[#8d98b0] hover:text-white"
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. Turn On GPS Location shortcut */}
                 <button
                   onClick={handleUseMyLocation}
                   disabled={locatingGps}
-                  className="w-full py-2 px-3 rounded-xl bg-[#112824] hover:bg-[#163630] border border-[#206154] text-xs font-semibold text-[#6ee7b7] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  className="w-full py-1.5 px-3 rounded-lg bg-[#112824] hover:bg-[#163630] border border-[#206154] text-[11.5px] font-semibold text-[#6ee7b7] flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
                 >
                   {locatingGps ? (
                     <>
@@ -1195,208 +1378,165 @@ export function LocationStudioModal({
                   )}
                 </button>
 
-                <form onSubmit={handleSearch} className="space-y-2">
-                  <label className="text-xs font-semibold text-[#cbd5e1] flex items-center gap-1.5">
-                    <Search className="w-3.5 h-3.5 text-[#38bdf8]" />
-                    Search & Pin Next Stop
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Kathmandu, Pokhara, Chitwan..."
-                      className="flex-1 min-w-0 bg-[#0b0e15] border border-[#2a3247] focus:border-[#38bdf8] rounded-lg px-2.5 py-2 text-xs text-white outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={searching}
-                      className="px-3 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Find"}
-                    </button>
-                  </div>
-                  {searchError && (
-                    <div className="text-[11px] text-[#fca5a5] bg-[#2a1418] border border-[#5c262e] rounded-lg px-2.5 py-1.5">
-                      {searchError}
-                    </div>
-                  )}
-                  {searchResults.length > 0 && (
-                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
-                      {searchResults.map((item) => (
-                        <div
-                          key={item.id}
-                          className="px-2.5 py-2 rounded-lg bg-[#161c29] border border-[#263147] flex items-center justify-between gap-2"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => addStopFromSearch(item, "replace")}
-                            className="min-w-0 flex-1 text-left cursor-pointer"
-                            title="Focus map on this location"
-                          >
-                            <div className="text-xs font-semibold text-white truncate">{item.name}</div>
-                            <div className="text-[10px] text-[#8390ab] truncate">{item.displayName}</div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => addStopFromSearch(item, "append")}
-                            className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-[#1c324a] hover:bg-[#254463] border border-[#325b82] text-[10px] font-semibold text-[#7dd3fc] cursor-pointer"
-                            title="Pin as next stop in sequence"
-                          >
-                            <Plus className="w-3 h-3" />
-                            <span>Pin</span>
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </form>
-
-                {/* Auto-connect toggle */}
-                <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#151a26] border border-[#242c40] text-[11px] text-[#cbd5e1] cursor-pointer">
-                  <span>Auto-connect pinned stops with route</span>
-                  <input
-                    type="checkbox"
-                    checked={Boolean(scene.autoConnectPins)}
-                    onChange={(e) => {
-                      const on = e.target.checked;
-                      setScene((prev) => ({
-                        ...prev,
-                        autoConnectPins: on,
-                        routes: on ? syncRouteWithPins(prev, prev.pins) : prev.routes,
-                      }));
-                    }}
-                  />
-                </label>
-
-                {/* Sequential Pinned Stops List */}
-                <div className="pt-2 border-t border-[#22293b] space-y-2">
+                {/* 3. Unlimited Points List (each Point has inline Search + GPS + auto-animate!) */}
+                <div className="space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#cbd5e1]">
-                      Pinned Stops ({scene.pins.length})
+                      Points ({scene.pins.length})
                     </span>
                     <div className="flex items-center gap-1">
                       <button
-                        onClick={() => {
-                          setInteractionMode("pin");
-                          flashStatus("Click anywhere on the map to pin the next stop");
-                        }}
-                        className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a293d] hover:bg-[#243852] border border-[#2e4d70] text-[10.5px] font-semibold text-[#7dd3fc] cursor-pointer"
+                        type="button"
+                        onClick={handleAddBlankPoint}
+                        className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#2563eb] hover:bg-[#3b82f6] text-[10.5px] font-semibold text-white cursor-pointer"
+                        title="Add Point 3, Point 4, etc."
                       >
                         <Plus className="w-3 h-3" />
-                        Map Pin
+                        Add Point
                       </button>
-                      {scene.pins.length > 0 && (
-                        <button
-                          onClick={() =>
-                            setScene((prev) => ({
-                              ...prev,
-                              pins: [],
-                              routes: prev.autoConnectPins ? [] : prev.routes,
-                            }))
-                          }
-                          className="px-1.5 py-1 rounded-md text-[10px] text-[#fca5a5] hover:bg-[#2c191d] cursor-pointer"
-                          title="Clear all stops"
-                        >
-                          Clear
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setInteractionMode("pin");
+                          flashStatus(`Click map to place Point ${scene.pins.length + 1}`);
+                        }}
+                        className="px-1.5 py-1 rounded-md bg-[#1a293d] hover:bg-[#243852] border border-[#2e4d70] text-[10px] font-semibold text-[#7dd3fc] cursor-pointer"
+                        title="Click directly on the map"
+                      >
+                        Map
+                      </button>
                     </div>
                   </div>
 
-                  <div className="space-y-2 max-h-[290px] overflow-y-auto pr-0.5">
+                  <div className="space-y-2">
                     {scene.pins.map((pin, idx) => (
-                      <div
+                      <PointSearchCard
                         key={pin.id}
-                        className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="w-5 h-5 rounded-full shrink-0 border border-white/60 text-[10px] font-bold text-white flex items-center justify-center"
-                            style={{ backgroundColor: pin.color }}
-                          >
-                            {idx + 1}
-                          </span>
-                          <input
-                            type="text"
-                            value={pin.label}
-                            onChange={(e) => updatePin(pin.id, { label: e.target.value })}
-                            className="flex-1 min-w-0 bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-xs text-white outline-none"
-                          />
-                          <button
-                            onClick={() => movePinOrder(idx, -1)}
-                            disabled={idx === 0}
-                            className="p-0.5 text-[#7d87a0] hover:text-white disabled:opacity-25 cursor-pointer"
-                            title="Move stop earlier"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={() => movePinOrder(idx, 1)}
-                            disabled={idx === scene.pins.length - 1}
-                            className="p-0.5 text-[#7d87a0] hover:text-white disabled:opacity-25 cursor-pointer"
-                            title="Move stop later"
-                          >
-                            <ArrowDown className="w-3 h-3" />
-                          </button>
-                          <button
-                            onClick={() => removePin(pin.id)}
-                            className="p-0.5 text-[#7d87a0] hover:text-[#f87171] cursor-pointer"
-                            title="Remove stop"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        <input
-                          type="text"
-                          value={pin.detail}
-                          onChange={(e) => updatePin(pin.id, { detail: e.target.value })}
-                          placeholder="Event details / subtitle"
-                          className="w-full bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-[11px] text-[#cbd5e1] outline-none"
-                        />
-
-                        <div className="flex items-center justify-between gap-2">
-                          <select
-                            value={pin.style}
-                            onChange={(e) => updatePin(pin.id, { style: e.target.value as PinIconStyle })}
-                            className="bg-[#0c1018] border border-[#283146] rounded px-1.5 py-1 text-[10.5px] text-[#cbd5e1] outline-none"
-                          >
-                            <option value="pin">Map Pin</option>
-                            <option value="alert">Incident Alert</option>
-                            <option value="target">Radar Target</option>
-                            <option value="dot">Pulse Dot</option>
-                            <option value="camera">Camera Spot</option>
-                          </select>
-
-                          <button
-                            onClick={() => {
-                              photoTargetPinIdRef.current = pin.id;
-                              pinPhotoInputRef.current?.click();
-                            }}
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-[#1f293b] hover:bg-[#2a3850] text-[10px] font-medium text-[#cbd5e1] cursor-pointer"
-                          >
-                            <ImagePlus className="w-3 h-3 text-[#38bdf8]" />
-                            {pin.photoUrl ? "Change Photo" : "Photo"}
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          {PIN_COLORS.map((col) => (
-                            <button
-                              key={col}
-                              onClick={() => updatePin(pin.id, { color: col })}
-                              className={`w-4 h-4 rounded-full cursor-pointer ${
-                                pin.color === col ? "ring-2 ring-white ring-offset-1 ring-offset-[#161b27]" : ""
-                              }`}
-                              style={{ backgroundColor: col }}
-                            />
-                          ))}
-                        </div>
-                      </div>
+                        pin={pin}
+                        index={idx}
+                        total={scene.pins.length}
+                        colors={PIN_COLORS}
+                        onChange={updatePin}
+                        onSelectLocation={handleSelectPointLocation}
+                        onUseGpsForPoint={handleUseGpsForPoint}
+                        gpsLoading={gpsPinId === pin.id}
+                        onMove={movePinOrder}
+                        onRemove={removePin}
+                        onUploadPhoto={(id) => {
+                          photoTargetPinIdRef.current = id;
+                          pinPhotoInputRef.current?.click();
+                        }}
+                      />
                     ))}
                   </div>
+
+                  {/* Quick auto-connect toggle */}
+                  <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#151a26] border border-[#242c40] text-[10.5px] text-[#cbd5e1] cursor-pointer">
+                    <span>Auto-connect points with route</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(scene.autoConnectPins)}
+                      onChange={(e) => {
+                        const on = e.target.checked;
+                        setScene((prev) => ({
+                          ...prev,
+                          autoConnectPins: on,
+                          routes: on ? syncRouteWithPins(prev, prev.pins) : prev.routes,
+                        }));
+                      }}
+                    />
+                  </label>
                 </div>
+
+                {/* 4. Compact Text & Title section right in the same panel */}
+                <div className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                      Text & Lower Third
+                    </span>
+                    <label className="flex items-center gap-1 text-[10px] text-[#cbd5e1] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={scene.text.showHeadline}
+                        onChange={(e) =>
+                          setScene((prev) => ({ ...prev, text: { ...prev.text, showHeadline: e.target.checked } }))
+                        }
+                      />
+                      Show
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <input
+                      type="text"
+                      value={scene.text.headline}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, text: { ...prev.text, headline: e.target.value } }))
+                      }
+                      placeholder="Headline"
+                      className="bg-[#0b0f18] border border-[#263047] rounded px-2 py-1 text-[11px] text-white outline-none focus:border-[#38bdf8]"
+                    />
+                    <input
+                      type="text"
+                      value={scene.text.placeName}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, text: { ...prev.text, placeName: e.target.value } }))
+                      }
+                      placeholder="Place name"
+                      className="bg-[#0b0f18] border border-[#263047] rounded px-2 py-1 text-[11px] text-white outline-none focus:border-[#38bdf8]"
+                    />
+                    <input
+                      type="text"
+                      value={scene.text.district}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, text: { ...prev.text, district: e.target.value } }))
+                      }
+                      placeholder="District"
+                      className="bg-[#0b0f18] border border-[#263047] rounded px-2 py-1 text-[11px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+                    />
+                    <input
+                      type="text"
+                      value={scene.text.country}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, text: { ...prev.text, country: e.target.value } }))
+                      }
+                      placeholder="Country"
+                      className="bg-[#0b0f18] border border-[#263047] rounded px-2 py-1 text-[11px] text-[#cbd5e1] outline-none focus:border-[#38bdf8]"
+                    />
+                  </div>
+                </div>
+
+                {/* Keep quick global search hidden-safe note if user cleared all points */}
+                {scene.pins.length === 0 && (
+                  <form onSubmit={handleSearch} className="space-y-1.5">
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Search place to start Point 1..."
+                        className="flex-1 min-w-0 bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={searching}
+                        className="px-2.5 rounded-lg bg-[#2563eb] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Find
+                      </button>
+                    </div>
+                    {searchError && <div className="text-[10.5px] text-[#fca5a5]">{searchError}</div>}
+                    {searchResults.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => addStopFromSearch(item, "append")}
+                        className="w-full text-left px-2 py-1.5 rounded bg-[#161c29] hover:bg-[#1f293d] text-[11px] text-white cursor-pointer"
+                      >
+                        {item.name}
+                      </button>
+                    ))}
+                  </form>
+                )}
               </div>
             )}
 

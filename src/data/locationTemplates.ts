@@ -134,17 +134,17 @@ export const LOCATION_TEMPLATES: LocationTemplateMeta[] = [
       pins: [
         {
           id: "pin-start",
-          label: "Start Point",
-          detail: "Origin",
+          label: "Point 1",
+          detail: "Search or pick location",
           lat: c.lat,
           lng: c.lng,
           color: "#10b981",
-          style: "dot",
+          style: "pin",
         },
         {
           id: "pin-end",
-          label: "Destination",
-          detail: "Target stop",
+          label: "Point 2",
+          detail: "Search or pick location",
           lat: c.lat + 0.18,
           lng: c.lng - 0.58,
           color: "#f59e0b",
@@ -239,8 +239,8 @@ export const LOCATION_TEMPLATES: LocationTemplateMeta[] = [
       pins: [
         {
           id: "pin-1",
-          label: "Point Alpha",
-          detail: "Elevation marker",
+          label: "Point 1",
+          detail: "Search or pick location",
           lat: c.lat,
           lng: c.lng,
           color: "#a855f7",
@@ -248,12 +248,12 @@ export const LOCATION_TEMPLATES: LocationTemplateMeta[] = [
         },
         {
           id: "pin-2",
-          label: "Point Beta",
-          detail: "Secondary ridge",
+          label: "Point 2",
+          detail: "Search or pick location",
           lat: c.lat + 0.08,
           lng: c.lng + 0.14,
           color: "#38bdf8",
-          style: "dot",
+          style: "pin",
         },
       ],
       routes: [

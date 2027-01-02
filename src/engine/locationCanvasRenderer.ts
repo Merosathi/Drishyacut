@@ -162,10 +162,14 @@ export function computeCameraState(scene: LocationStudioScene, progress: number)
       bearingDeg = scene.camera3D.bearingDeg + (fly - 0.5) * 34;
     }
     if (scene.pins.length >= 2) {
-      const a = scene.pins[0];
-      const b = scene.pins[1];
-      centerLat = a.lat + (b.lat - a.lat) * fly * 0.45;
-      centerLng = a.lng + (b.lng - a.lng) * fly * 0.45;
+      const n = scene.pins.length;
+      const segFloat = fly * (n - 1);
+      const i0 = Math.min(n - 2, Math.floor(segFloat));
+      const frac = segFloat - i0;
+      const a = scene.pins[i0];
+      const b = scene.pins[i0 + 1];
+      centerLat = a.lat + (b.lat - a.lat) * frac;
+      centerLng = a.lng + (b.lng - a.lng) * frac;
     }
   } else if (
     scene.templateId === "highlighted-region" ||
@@ -1202,8 +1206,8 @@ export function renderLocationScene(
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
-  // Oversize offscreen buffer when rotated or tilted so corners stay filled
-  const padFactor = cam.tiltDeg > 0.5 || Math.abs(cam.bearingDeg) > 0.5 ? 1.45 : 1;
+  // Oversize offscreen buffer when rotated or tilted so corners & bottom edge stay filled
+  const padFactor = cam.tiltDeg > 20 ? 1.85 : cam.tiltDeg > 0.5 || Math.abs(cam.bearingDeg) > 0.5 ? 1.5 : 1;
   const bw = Math.round(width * padFactor);
   const bh = Math.round(height * padFactor);
 
