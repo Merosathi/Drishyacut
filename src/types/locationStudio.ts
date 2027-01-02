@@ -147,6 +147,7 @@ export interface LocationStudioScene {
   camera3D: Camera3DConfig;
   sound?: ArrivalSoundConfig;
   autoConnectPins?: boolean;
+  showDistances?: boolean;
   grayscaleMap?: boolean;
   wipeSplit: number; // 0 to 1 manual/base split for Before & After
   autoWipeAnimate: boolean;

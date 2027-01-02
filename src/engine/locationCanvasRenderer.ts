@@ -7,6 +7,13 @@ import {
   RegionPolygon,
 } from "../types/locationStudio";
 import { computeStopArrivalFractions } from "../utils/mapChimeAudio";
+import {
+  computeRouteDistanceSummary,
+  formatDistance,
+  getDistanceSourcePoints,
+  getSegmentMidpointGeo,
+  haversineMeters,
+} from "../utils/geoDistance";
 
 const TILE_SIZE = 256;
 
@@ -855,6 +862,106 @@ function drawRoute(
   ctx.restore();
 }
 
+function drawDistanceTag(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  label: string,
+  accentColor: string,
+  alpha = 1
+) {
+  if (alpha <= 0.02) return;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const tw = ctx.measureText(label).width;
+  const bw = tw + 14;
+  const bh = 21;
+  const bx = x - bw / 2;
+  const by = y - bh / 2;
+
+  ctx.fillStyle = "rgba(8, 12, 22, 0.90)";
+  drawRoundedRect(ctx, bx, by, bw, bh, 5);
+  ctx.fill();
+  ctx.strokeStyle = accentColor;
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  ctx.fillStyle = "#f8fafc";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x, y + 0.5);
+  ctx.restore();
+}
+
+function drawLegDistanceLabels(
+  ctx: CanvasRenderingContext2D,
+  points: GeoCoord[],
+  curved: boolean,
+  accentColor: string,
+  cam: RenderCameraState,
+  width: number,
+  height: number,
+  progress: number,
+  drawConnectLine: boolean
+) {
+  if (points.length < 2) return;
+  const nSeg = points.length - 1;
+  // Stagger badges cleanly along route animation
+  const drawP = Math.max(0, Math.min(1, progress / 0.86));
+  const usedRects: Array<{ x: number; y: number }> = [];
+
+  for (let i = 0; i < nSeg; i += 1) {
+    const a = points[i];
+    const b = points[i + 1];
+    const segStart = i / nSeg;
+    const segMid = (i + 0.5) / nSeg;
+    if (drawP < segStart + 0.04) continue;
+
+    const pA = projectLatLng(a.lat, a.lng, cam, width, height);
+    const pB = projectLatLng(b.lat, b.lng, cam, width, height);
+    if (!pA.visible || !pB.visible) continue;
+
+    const distScreen = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+    // Avoid cluttering tiny overlapping segments when zoomed far out
+    if (distScreen < 28 && nSeg > 2) continue;
+
+    if (drawConnectLine) {
+      ctx.save();
+      ctx.strokeStyle = accentColor;
+      ctx.globalAlpha = 0.35;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.moveTo(pA.x, pA.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const midGeo = getSegmentMidpointGeo(a, b, curved);
+    const midPt = projectLatLng(midGeo.lat, midGeo.lng, cam, width, height);
+    if (!midPt.visible) continue;
+
+    // Slight nudge upward if two badges are very close
+    let lx = midPt.x;
+    let ly = midPt.y - 12;
+    for (const r of usedRects) {
+      if (Math.abs(lx - r.x) < 62 && Math.abs(ly - r.y) < 22) {
+        ly = r.y - 24;
+      }
+    }
+    lx = Math.max(46, Math.min(width - 46, lx));
+    ly = Math.max(32, Math.min(height - 32, ly));
+    usedRects.push({ x: lx, y: ly });
+
+    const meters = haversineMeters(a, b);
+    const label = formatDistance(meters);
+    const fadeIn = Math.max(0, Math.min(1, (drawP - segMid + 0.18) / 0.2));
+    drawDistanceTag(ctx, lx, ly, label, accentColor, fadeIn);
+  }
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -1224,6 +1331,65 @@ function drawHUDAndLowerThird(
     ctx.restore();
   }
 
+  // Top-right Distance Summary HUD Card (Total Start->End + Direct when 3+ points)
+  const showDist = scene.showDistances !== false;
+  const distPts = showDist ? getDistanceSourcePoints(scene) : [];
+  if (showDist && distPts.length >= 2) {
+    const summary = computeRouteDistanceSummary(distPts);
+    const isMultiLeg = distPts.length >= 3;
+    const totalStr = formatDistance(summary.totalMeters);
+    const directStr = formatDistance(summary.directMeters);
+    const revealD = Math.max(0, Math.min(1, progress / 0.35));
+
+    ctx.save();
+    ctx.globalAlpha = revealD;
+    const cardW = isMultiLeg ? 196 : 148;
+    const cardH = isMultiLeg ? 72 : 50;
+    const dx = width - cardW - 18;
+    const dy = text.showCompass ? 80 : 18;
+
+    ctx.fillStyle = "rgba(9, 13, 22, 0.88)";
+    drawRoundedRect(ctx, dx, dy, cardW, cardH, 8);
+    ctx.fill();
+    ctx.strokeStyle = scene.routes[0]?.color || accent;
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+
+    // Accent strip
+    ctx.fillStyle = scene.routes[0]?.color || accent;
+    drawRoundedRect(ctx, dx, dy, 4, cardH, 3);
+    ctx.fill();
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "700 9.5px system-ui, sans-serif";
+    ctx.fillText(isMultiLeg ? `TOTAL · ${distPts.length} POINTS` : "DISTANCE", dx + 13, dy + 15);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "800 17px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(totalStr, dx + 13, dy + (isMultiLeg ? 35 : 34));
+
+    if (isMultiLeg) {
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(dx + 12, dy + 49);
+      ctx.lineTo(dx + cardW - 12, dy + 49);
+      ctx.stroke();
+
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 9.5px system-ui, sans-serif";
+      ctx.fillText("START → END", dx + 13, dy + 61);
+
+      ctx.fillStyle = "#7dd3fc";
+      ctx.textAlign = "right";
+      ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(directStr, dx + cardW - 11, dy + 61);
+    }
+    ctx.restore();
+  }
+
   // Broadcast Lower Third / Location Title Block
   if (!text.showHeadline || (!text.placeName && !text.headline && !text.district && !text.country)) {
     return;
@@ -1470,9 +1636,37 @@ export function renderLocationScene(
     drawRegion(ctx, reg, cam, width, height, progress, isBoundary, isSpotlight, onAssetLoaded);
   }
 
-  // Animated routes
+  // Animated routes & leg distance tags (meters < 1km, km >= 1km)
+  const showDistances = scene.showDistances !== false;
   for (const route of scene.routes) {
     drawRoute(ctx, route, cam, width, height, progress);
+    if (showDistances && route.points.length >= 2) {
+      drawLegDistanceLabels(
+        ctx,
+        route.points,
+        route.curved,
+        route.color,
+        cam,
+        width,
+        height,
+        progress,
+        false
+      );
+    }
+  }
+  // Also show nearest/sequential pin distances when 2+ pins exist without an explicit route
+  if (showDistances && scene.routes.length === 0 && scene.pins.length >= 2) {
+    drawLegDistanceLabels(
+      ctx,
+      scene.pins.map((p) => ({ lat: p.lat, lng: p.lng })),
+      false,
+      scene.text.accentColor || "#38bdf8",
+      cam,
+      width,
+      height,
+      progress,
+      true
+    );
   }
 
   // Location pins & callouts

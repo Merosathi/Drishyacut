@@ -33,6 +33,7 @@ interface PointSearchCardProps {
   onMove: (index: number, dir: -1 | 1) => void;
   onRemove: (id: string) => void;
   onUploadPhoto: (id: string) => void;
+  nextDistanceLabel?: string;
 }
 
 export function PointSearchCard({
@@ -47,6 +48,7 @@ export function PointSearchCard({
   onMove,
   onRemove,
   onUploadPhoto,
+  nextDistanceLabel,
 }: PointSearchCardProps) {
   const [query, setQuery] = useState(pin.label);
   const [results, setResults] = useState<GeocodePlaceItem[]>([]);
@@ -276,6 +278,13 @@ export function PointSearchCard({
           {pin.photoUrl ? "Photo ✓" : "Photo"}
         </button>
       </div>
+
+      {nextDistanceLabel && (
+        <div className="pt-1 border-t border-[#20293d] flex items-center justify-between text-[10px] text-[#8d98b0]">
+          <span>To Point {index + 2}</span>
+          <span className="font-mono font-bold text-[#7dd3fc]">{nextDistanceLabel}</span>
+        </div>
+      )}
     </div>
   );
 }

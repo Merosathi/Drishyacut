@@ -61,6 +61,12 @@ import {
   getPreviewAudioContext,
   playArrivalChime,
 } from "../utils/mapChimeAudio";
+import {
+  computeRouteDistanceSummary,
+  formatDistance,
+  getDistanceSourcePoints,
+  haversineMeters,
+} from "../utils/geoDistance";
 import { GeocodePlaceItem, PointSearchCard } from "./PointSearchCard";
 
 interface GeocodeSearchItem {
@@ -2081,25 +2087,32 @@ export function LocationStudioModal({
                   </div>
 
                   <div className="space-y-2">
-                    {scene.pins.map((pin, idx) => (
-                      <PointSearchCard
-                        key={pin.id}
-                        pin={pin}
-                        index={idx}
-                        total={scene.pins.length}
-                        colors={PIN_COLORS}
-                        onChange={updatePin}
-                        onSelectLocation={handleSelectPointLocation}
-                        onUseGpsForPoint={handleUseGpsForPoint}
-                        gpsLoading={gpsPinId === pin.id}
-                        onMove={movePinOrder}
-                        onRemove={removePin}
-                        onUploadPhoto={(id) => {
-                          photoTargetPinIdRef.current = id;
-                          pinPhotoInputRef.current?.click();
-                        }}
-                      />
-                    ))}
+                    {scene.pins.map((pin, idx) => {
+                      const nextPin = scene.pins[idx + 1];
+                      const nextDistLabel = nextPin
+                        ? formatDistance(haversineMeters(pin, nextPin))
+                        : undefined;
+                      return (
+                        <PointSearchCard
+                          key={pin.id}
+                          pin={pin}
+                          index={idx}
+                          total={scene.pins.length}
+                          colors={PIN_COLORS}
+                          onChange={updatePin}
+                          onSelectLocation={handleSelectPointLocation}
+                          onUseGpsForPoint={handleUseGpsForPoint}
+                          gpsLoading={gpsPinId === pin.id}
+                          onMove={movePinOrder}
+                          onRemove={removePin}
+                          nextDistanceLabel={nextDistLabel}
+                          onUploadPhoto={(id) => {
+                            photoTargetPinIdRef.current = id;
+                            pinPhotoInputRef.current?.click();
+                          }}
+                        />
+                      );
+                    })}
                   </div>
 
                   {/* Quick auto-connect toggle */}
@@ -2118,6 +2131,72 @@ export function LocationStudioModal({
                       }}
                     />
                   </label>
+
+                  {/* Live Distance Summary Card (meters < 1 km, km >= 1 km) */}
+                  {(() => {
+                    const distPts = getDistanceSourcePoints(scene);
+                    if (distPts.length < 2) return null;
+                    const summary = computeRouteDistanceSummary(distPts);
+                    const isMulti = distPts.length >= 3;
+                    return (
+                      <div className="p-2.5 rounded-xl bg-[#131926] border border-[#283550] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                            Distance ({distPts.length} pts)
+                          </span>
+                          <label className="flex items-center gap-1.5 text-[10px] text-[#cbd5e1] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={scene.showDistances !== false}
+                              onChange={(e) =>
+                                setScene((prev) => ({ ...prev, showDistances: e.target.checked }))
+                              }
+                            />
+                            Show on map
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <div className="px-2 py-1.5 rounded-lg bg-[#0b101b] border border-[#222e47]">
+                            <div className="text-[9px] font-semibold uppercase text-[#7f8ba8]">
+                              {isMulti ? "Total Route" : "Distance"}
+                            </div>
+                            <div className="text-xs font-mono font-bold text-white">
+                              {formatDistance(summary.totalMeters)}
+                            </div>
+                          </div>
+                          {isMulti && (
+                            <div className="px-2 py-1.5 rounded-lg bg-[#0b101b] border border-[#222e47]">
+                              <div className="text-[9px] font-semibold uppercase text-[#7f8ba8]">
+                                Start → End
+                              </div>
+                              <div className="text-xs font-mono font-bold text-[#7dd3fc]">
+                                {formatDistance(summary.directMeters)}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {isMulti && (
+                          <div className="space-y-1 max-h-24 overflow-y-auto pr-0.5">
+                            {summary.legs.map((legM, i) => (
+                              <div
+                                key={i}
+                                className="flex items-center justify-between text-[10px] px-1.5 py-0.5 rounded bg-[#0d1320] text-[#cbd5e1]"
+                              >
+                                <span className="text-[#8d98b0]">
+                                  P{i + 1} → P{i + 2}
+                                </span>
+                                <span className="font-mono font-semibold text-[#7dd3fc]">
+                                  {formatDistance(legM)}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 4. Compact Text & Title section right in the same panel */}
@@ -2630,6 +2709,14 @@ export function LocationStudioModal({
                       onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, showCompass: e.target.checked } }))}
                     />
                     Compass rose
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scene.showDistances !== false}
+                      onChange={(e) => setScene((prev) => ({ ...prev, showDistances: e.target.checked }))}
+                    />
+                    Distance labels (m / km)
                   </label>
                 </div>
               </div>
