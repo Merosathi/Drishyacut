@@ -3,10 +3,12 @@ import {
   Check,
   ChevronDown,
   Download,
+  DownloadCloud,
   Film,
   FolderOpen,
   Keyboard,
   LayoutGrid,
+  MapPin,
   Monitor,
   MonitorDown,
   Redo2,
@@ -33,6 +35,8 @@ interface TopHeaderProps {
   onOpenExport: () => void;
   onOpenShortcuts: () => void;
   onOpenStudioHub?: (tab?: "images" | "videos" | "text" | "newsroom" | "audio" | "history") => void;
+  onOpenDownloader?: () => void;
+  onOpenLocationStudio?: () => void;
   showInstallButton?: boolean;
   onOpenInstall?: () => void;
 }
@@ -54,6 +58,8 @@ export function TopHeader({
   onOpenExport,
   onOpenShortcuts,
   onOpenStudioHub,
+  onOpenDownloader,
+  onOpenLocationStudio,
   showInstallButton,
   onOpenInstall,
 }: TopHeaderProps) {
@@ -262,6 +268,26 @@ export function TopHeader({
           <Save className="w-3.5 h-3.5" />
           <span>Save</span>
         </button>
+        {onOpenLocationStudio && (
+          <button
+            onClick={onOpenLocationStudio}
+            title="Location Studio (Animated Maps, Pins, Routes, 3D Flyover, Boundaries)"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#102420] hover:bg-[#16332d] border border-[#1f594d] text-xs font-medium text-[#b5f2e1] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <MapPin className="w-3.5 h-3.5 text-[#34d399]" />
+            <span className="hidden lg:inline">Location Studio</span>
+          </button>
+        )}
+        {onOpenDownloader && (
+          <button
+            onClick={onOpenDownloader}
+            title="Fast Media Downloader (YouTube, TikTok, Facebook, Instagram, X, Reddit)"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#152231] hover:bg-[#1d3247] border border-[#2c4f73] text-xs font-medium text-[#cbe6ff] hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <DownloadCloud className="w-3.5 h-3.5 text-[#5eb5ff]" />
+            <span className="hidden sm:inline">Downloader</span>
+          </button>
+        )}
         {onOpenStudioHub && (
           <button
             onClick={() => onOpenStudioHub("images")}

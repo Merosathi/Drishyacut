@@ -58,6 +58,9 @@ import { ExportModal } from "./components/ExportModal";
 import { AudioWaveformStudio } from "./components/AudioWaveformStudio";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { InstallAppModal } from "./components/InstallAppModal";
+import { FastDownloaderModal, ImportedDownloadedMedia } from "./components/FastDownloaderModal";
+import { LocationStudioModal } from "./components/LocationStudioModal";
+import { ImportedMapAsset } from "./types/locationStudio";
 import { OfflineIndicator } from "./components/OfflineIndicator";
 import { CreativeHubModal, HubTab } from "./components/studio/CreativeHubModal";
 import { STUDIO_EFFECT_MAP } from "./data/studio/effectsLibrary";
@@ -209,6 +212,8 @@ export default function App() {
   const [editingAudioTrackId, setEditingAudioTrackId] = useState<string | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
+  const [downloaderOpen, setDownloaderOpen] = useState(false);
+  const [locationStudioOpen, setLocationStudioOpen] = useState(false);
   const [studioHubOpen, setStudioHubOpen] = useState(false);
   const [studioHubTab, setStudioHubTab] = useState<HubTab>("images");
   const [snapshots, setSnapshots] = useState<ProjectSnapshot[]>(() => {
@@ -542,7 +547,10 @@ export default function App() {
     showToast(`Custom canvas set to ${width}×${height}`);
   };
 
-  const handleUploadMediaFiles = async (files: FileList, options?: { autoAddAudio?: boolean }) => {
+  const handleUploadMediaFiles = async (
+    files: FileList,
+    options?: { autoAddAudio?: boolean }
+  ): Promise<MediaAsset[]> => {
     const newAssets: MediaAsset[] = [];
     const newAudioAssets: MediaAsset[] = [];
 
@@ -662,8 +670,10 @@ export default function App() {
       } else {
         showToast(`Added ${newAssets.length} file${newAssets.length > 1 ? "s" : ""} to library`);
       }
+      return newAssets;
     } else {
       showToast("Unsupported file format. Try MP3, WAV, M4A, AAC, OGG, MP4, or JPG.");
+      return [];
     }
   };
 
@@ -2041,6 +2051,14 @@ export default function App() {
           setStudioHubTab(t || "images");
           setStudioHubOpen(true);
         }}
+        onOpenDownloader={() => {
+          setIsPlaying(false);
+          setDownloaderOpen(true);
+        }}
+        onOpenLocationStudio={() => {
+          setIsPlaying(false);
+          setLocationStudioOpen(true);
+        }}
         showInstallButton={!pwaInstall.isInstalled}
         onOpenInstall={() => setInstallOpen(true)}
       />
@@ -2280,6 +2298,41 @@ export default function App() {
         isAndroid={pwaInstall.isAndroid}
         isInIframe={pwaInstall.isInIframe}
         onTriggerInstall={pwaInstall.install}
+      />
+
+      <FastDownloaderModal
+        isOpen={downloaderOpen}
+        onClose={() => setDownloaderOpen(false)}
+        onImportToTimeline={async (media: ImportedDownloadedMedia) => {
+          const file = new File([media.blob], media.filename, { type: media.mimeType });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const added = await handleUploadMediaFiles(dt.files, {
+            autoAddAudio: media.kind === "audio",
+          });
+          if (media.kind === "video" && added[0]) {
+            await handleAddClipFromAsset(added[0]);
+            showToast(`Added "${media.title.slice(0, 36)}" to timeline`);
+          }
+        }}
+      />
+
+      <LocationStudioModal
+        isOpen={locationStudioOpen}
+        onClose={() => setLocationStudioOpen(false)}
+        onImportToTimeline={async (asset: ImportedMapAsset) => {
+          const file = new File([asset.blob], asset.filename, { type: asset.mimeType });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          const added = await handleUploadMediaFiles(dt.files, { autoAddAudio: false });
+          if (added[0]) {
+            await handleAddClipFromAsset({
+              ...added[0],
+              duration: Math.max(2, Number(asset.durationSec.toFixed(2))),
+            });
+            showToast(`Added "${asset.title.slice(0, 36)}" map video to timeline`);
+          }
+        }}
       />
 
       <OfflineIndicator />

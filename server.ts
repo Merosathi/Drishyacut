@@ -3,6 +3,14 @@ import dotenv from "dotenv";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import {
+  handleInspectMedia,
+  handleStreamDownloadedFile,
+} from "./server/mediaDownloader";
+import {
+  handleGeocodeReverse,
+  handleGeocodeSearch,
+} from "./server/geocodeProxy";
 
 dotenv.config();
 
@@ -130,6 +138,14 @@ async function startServer() {
   app.get("/api/health", (_req: Request, res: Response) => {
     res.json({ status: "ok" });
   });
+
+  // Fast multi-platform media downloader routes (SSRF-protected + tokenized proxy)
+  app.post("/api/downloader/inspect", handleInspectMedia);
+  app.get("/api/downloader/file", handleStreamDownloadedFile);
+
+  // Location Studio geocoding proxy (OpenStreetMap Nominatim)
+  app.get("/api/geocode/search", handleGeocodeSearch);
+  app.get("/api/geocode/reverse", handleGeocodeReverse);
 
   // Nepali audio-to-text transcription endpoint
   app.post("/api/transcribe", async (req: Request, res: Response) => {
