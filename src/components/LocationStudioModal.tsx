@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Box,
+  ChevronDown,
   Compass,
   Download,
   Film,
   ImagePlus,
   Layers,
   Loader2,
+  LocateFixed,
   Map as MapIcon,
   MapPin,
   MousePointerClick,
@@ -21,11 +25,16 @@ import {
   Trash2,
   Type,
   Upload,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
 import {
+  ChimeStyle,
+  EXPORT_SIZE_PRESETS,
+  ExportSizePresetId,
   ImportedMapAsset,
   InteractionMode,
   LocationPin,
@@ -43,6 +52,12 @@ import {
   unprojectScreenToLatLng,
   worldPxToLatLng,
 } from "../engine/locationCanvasRenderer";
+import {
+  CHIME_STYLES,
+  computeStopArrivalFractions,
+  getPreviewAudioContext,
+  playArrivalChime,
+} from "../utils/mapChimeAudio";
 
 interface GeocodeSearchItem {
   id: string;
@@ -173,19 +188,78 @@ function uid(prefix: string) {
   return `${prefix}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** Smoothly compute center & zoom so all pinned stops remain clearly framed */
+function computeFramingForPins(pins: LocationPin[], fallbackZoom: number) {
+  if (pins.length === 0) return null;
+  if (pins.length === 1) {
+    return { centerLat: pins[0].lat, centerLng: pins[0].lng, zoom: Math.max(10.5, fallbackZoom) };
+  }
+  const lats = pins.map((p) => p.lat);
+  const lngs = pins.map((p) => p.lng);
+  const minLat = Math.min(...lats);
+  const maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs);
+  const maxLng = Math.max(...lngs);
+  const dLat = Math.max(0.02, maxLat - minLat);
+  const dLng = Math.max(0.02, maxLng - minLng);
+  const maxSpan = Math.max(dLat, dLng);
+  let zoom = 11.2;
+  if (maxSpan > 40) zoom = 3.6;
+  else if (maxSpan > 20) zoom = 4.6;
+  else if (maxSpan > 10) zoom = 5.6;
+  else if (maxSpan > 4) zoom = 6.8;
+  else if (maxSpan > 1.8) zoom = 7.8;
+  else if (maxSpan > 0.8) zoom = 8.8;
+  else if (maxSpan > 0.35) zoom = 9.8;
+  else if (maxSpan > 0.14) zoom = 10.8;
+  else zoom = 11.8;
+  return {
+    centerLat: (minLat + maxLat) / 2,
+    centerLng: (minLng + maxLng) / 2,
+    zoom,
+  };
+}
+
+/** Sync route points directly to pins array when auto-connect is enabled */
+function syncRouteWithPins(prev: LocationStudioScene, nextPins: LocationPin[]): LocationStudioScene["routes"] {
+  if (nextPins.length < 2) return prev.routes.length > 0 ? [{ ...prev.routes[0], points: nextPins.map((p) => ({ lat: p.lat, lng: p.lng })) }] : [];
+  const base = prev.routes[0];
+  return [
+    {
+      id: base?.id || uid("route"),
+      name: base?.name || "Journey Route",
+      color: base?.color || "#f59e0b",
+      width: base?.width || 4,
+      curved: base?.curved ?? prev.templateId !== "route-tracing",
+      dashed: base?.dashed ?? prev.templateId === "route-tracing",
+      showMarker: true,
+      points: nextPins.map((p) => ({ lat: p.lat, lng: p.lng })),
+    },
+  ];
+}
+
 export function LocationStudioModal({
   isOpen,
   onClose,
   onImportToTimeline,
 }: LocationStudioModalProps) {
-  const [activeTab, setActiveTab] = useState<StudioTab>("templates");
-  const [scene, setScene] = useState<LocationStudioScene>(() => LOCATION_TEMPLATES[0].createScene());
+  const [activeTab, setActiveTab] = useState<StudioTab>("search");
+  const [scene, setScene] = useState<LocationStudioScene>(() => ({
+    ...LOCATION_TEMPLATES[2].createScene(), // Default to Route Animation so multi-stop pinning + sound feels instant
+    sound: { enabled: true, style: "bell", volume: 0.6 },
+    autoConnectPins: true,
+  }));
   const [interactionMode, setInteractionMode] = useState<InteractionMode>("pan");
   const [progress, setProgress] = useState(1);
   const [isPlaying, setIsPlaying] = useState(false);
   const [renderVersion, setRenderVersion] = useState(0);
 
-  // Search state
+  // Selected export aspect ratio / size (immediately drives live preview frame!)
+  const [exportSizeId, setExportSizeId] = useState<ExportSizePresetId>("16:9-hd");
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+
+  // Location / GPS state
+  const [locatingGps, setLocatingGps] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -194,15 +268,20 @@ export function LocationStudioModal({
   // Export / Render state
   const [rendering, setRendering] = useState(false);
   const [renderPct, setRenderPct] = useState(0);
+  const [renderActionLabel, setRenderActionLabel] = useState("Rendering");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const afterFileInputRef = useRef<HTMLInputElement | null>(null);
   const pinPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const photoTargetPinIdRef = useRef<string | null>(null);
 
-  // Drag pan state
+  // Track which stops already chimed in current playback cycle
+  const triggeredStopsRef = useRef<Set<number>>(new Set());
+  const prevProgressRef = useRef<number>(1);
+
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -215,6 +294,22 @@ export function LocationStudioModal({
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
 
+  const activeSize = useMemo(
+    () => EXPORT_SIZE_PRESETS.find((p) => p.id === exportSizeId) ?? EXPORT_SIZE_PRESETS[0],
+    [exportSizeId]
+  );
+
+  // Preview canvas uses crisp internal size matching chosen aspect ratio (capped at 1280px long side for 60fps preview)
+  const previewDims = useMemo(() => {
+    const scale = Math.min(1, 1280 / Math.max(activeSize.width, activeSize.height));
+    return {
+      width: Math.round(activeSize.width * scale),
+      height: Math.round(activeSize.height * scale),
+    };
+  }, [activeSize]);
+
+  const soundCfg = scene.sound ?? { enabled: true, style: "bell" as ChimeStyle, volume: 0.6 };
+
   const bumpRender = useCallback(() => {
     setRenderVersion((v) => v + 1);
   }, []);
@@ -223,18 +318,33 @@ export function LocationStudioModal({
     setStatusMsg(msg);
     setTimeout(() => {
       setStatusMsg((curr) => (curr === msg ? null : curr));
-    }, 3200);
+    }, 3400);
   }, []);
+
+  // Close export popover when clicking outside
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [exportMenuOpen]);
 
   // ESC closes modal
   useEffect(() => {
     if (!isOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !rendering) onClose();
+      if (e.key === "Escape" && !rendering) {
+        if (exportMenuOpen) setExportMenuOpen(false);
+        else onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen, onClose, rendering]);
+  }, [isOpen, onClose, rendering, exportMenuOpen]);
 
   // Animation playback loop
   useEffect(() => {
@@ -256,6 +366,35 @@ export function LocationStudioModal({
     return () => cancelAnimationFrame(raf);
   }, [isOpen, isPlaying, rendering]);
 
+  // Live soft arrival chime trigger when playback crosses each pinned stop!
+  useEffect(() => {
+    if (!isOpen || !isPlaying || rendering) {
+      prevProgressRef.current = progress;
+      return;
+    }
+    const prevP = prevProgressRef.current;
+    prevProgressRef.current = progress;
+
+    // Reset triggered stops on replay
+    if (progress < prevP - 0.1 || progress <= 0.02) {
+      triggeredStopsRef.current.clear();
+    }
+
+    const sCfg = scene.sound ?? { enabled: true, style: "bell" as ChimeStyle, volume: 0.6 };
+    if (!sCfg.enabled || sCfg.style === "off") return;
+
+    const fracs = computeStopArrivalFractions(scene);
+    fracs.forEach((f, idx) => {
+      if (progress >= f && !triggeredStopsRef.current.has(idx)) {
+        triggeredStopsRef.current.add(idx);
+        const ctx = getPreviewAudioContext();
+        if (ctx) {
+          playArrivalChime(ctx, ctx.destination, sCfg.style, sCfg.volume, idx);
+        }
+      }
+    });
+  }, [isOpen, isPlaying, rendering, progress, scene]);
+
   // Draw live preview canvas
   useEffect(() => {
     if (!isOpen) return;
@@ -264,14 +403,21 @@ export function LocationStudioModal({
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     renderLocationScene(ctx, scene, canvas.width, canvas.height, progress, bumpRender);
-  }, [isOpen, scene, progress, renderVersion, bumpRender]);
+  }, [isOpen, scene, progress, renderVersion, previewDims, bumpRender]);
 
   const activeTemplate = useMemo(
     () => LOCATION_TEMPLATES.find((t) => t.id === scene.templateId) ?? LOCATION_TEMPLATES[0],
     [scene.templateId]
   );
 
-  // Switch template preserving current map center & custom map if present
+  const replayAnimation = useCallback(() => {
+    triggeredStopsRef.current.clear();
+    prevProgressRef.current = 0;
+    getPreviewAudioContext();
+    setProgress(0);
+    setIsPlaying(true);
+  }, []);
+
   const applyTemplate = (id: LocationTemplateId) => {
     const meta = LOCATION_TEMPLATES.find((t) => t.id === id);
     if (!meta) return;
@@ -281,6 +427,8 @@ export function LocationStudioModal({
         ...next,
         customMapUrl: prev.customMapUrl,
         afterMapUrl: prev.afterMapUrl,
+        sound: prev.sound ?? { enabled: true, style: "bell", volume: 0.6 },
+        autoConnectPins: prev.autoConnectPins ?? true,
         text: {
           ...next.text,
           placeName: prev.text.placeName || next.text.placeName,
@@ -289,10 +437,79 @@ export function LocationStudioModal({
         },
       };
     });
-    setProgress(0);
-    setIsPlaying(true);
     setInteractionMode("pan");
-    flashStatus(`Loaded "${meta.name}" template`);
+    replayAnimation();
+    flashStatus(`Loaded "${meta.name}"`);
+  };
+
+  // Turn on Browser GPS Location & reverse-geocode current spot
+  const handleUseMyLocation = () => {
+    if (!("geolocation" in navigator)) {
+      flashStatus("Location access is not supported in this browser.");
+      return;
+    }
+    setLocatingGps(true);
+    setSearchError(null);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        let name = "My Location";
+        let district = "";
+        let country = "";
+        try {
+          const res = await fetch(`/api/geocode/reverse?lat=${lat}&lng=${lng}`);
+          if (res.ok) {
+            const { result } = (await res.json()) as { result?: GeocodeSearchItem };
+            if (result) {
+              name = result.name || name;
+              district = result.district || "";
+              country = result.country || "";
+            }
+          }
+        } catch {
+          // Use GPS coordinates if reverse geocode fails
+        }
+        const pin: LocationPin = {
+          id: uid("pin"),
+          label: name,
+          detail: [district, country].filter(Boolean).join(", ") || `${lat.toFixed(4)}, ${lng.toFixed(4)}`,
+          district,
+          country,
+          lat,
+          lng,
+          color: "#10b981",
+          style: "pin",
+        };
+        setScene((prev) => {
+          const nextPins = [pin, ...prev.pins.filter((p) => p.label !== "My Location")];
+          const frame = computeFramingForPins(nextPins, 11.4);
+          return {
+            ...prev,
+            centerLat: frame?.centerLat ?? lat,
+            centerLng: frame?.centerLng ?? lng,
+            zoom: frame?.zoom ?? 11.4,
+            startZoom: Math.min(6.8, prev.startZoom),
+            pins: nextPins,
+            routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
+            text: { ...prev.text, placeName: name, district, country },
+          };
+        });
+        setLocatingGps(false);
+        setActiveTab("search");
+        replayAnimation();
+        flashStatus(`Location enabled: ${name}`);
+      },
+      (err) => {
+        setLocatingGps(false);
+        setSearchError(
+          err.code === err.PERMISSION_DENIED
+            ? "Location permission denied. Allow location access or search a place below."
+            : "Could not detect current location. Please search a place name below."
+        );
+      },
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 60000 }
+    );
   };
 
   // Search Location via safe server-side Nominatim proxy
@@ -321,7 +538,8 @@ export function LocationStudioModal({
     }
   };
 
-  const selectSearchResult = (item: GeocodeSearchItem) => {
+  // Add a search result as the NEXT sequential stop and auto-connect route!
+  const addStopFromSearch = (item: GeocodeSearchItem, mode: "append" | "replace") => {
     setScene((prev) => {
       const newPin: LocationPin = {
         id: uid("pin"),
@@ -331,18 +549,28 @@ export function LocationStudioModal({
         country: item.country,
         lat: item.lat,
         lng: item.lng,
-        color: prev.text.accentColor || "#ef4444",
+        color: PIN_COLORS[(mode === "append" ? prev.pins.length : 0) % PIN_COLORS.length],
         style: prev.templateId === "location-callout" ? "target" : "pin",
+        calloutOffset: { x: prev.pins.length % 2 === 0 ? -170 : 170, y: -90 },
       };
+
+      const nextPins = mode === "append" ? [...prev.pins, newPin] : [newPin];
+      const nextRoutes =
+        prev.autoConnectPins && nextPins.length >= 2
+          ? syncRouteWithPins(prev, nextPins)
+          : mode === "replace" && prev.autoConnectPins
+          ? []
+          : prev.routes;
+
+      const framing = computeFramingForPins(nextPins, prev.zoom);
       return {
         ...prev,
-        centerLat: item.lat,
-        centerLng: item.lng,
-        zoom: Math.max(prev.zoom, 11.2),
-        startZoom: Math.min(6.5, prev.startZoom),
-        pins: prev.templateId === "multi-location-tracking" || prev.templateId === "location-callout"
-          ? [...prev.pins, newPin]
-          : [newPin, ...prev.pins.slice(1)],
+        centerLat: framing?.centerLat ?? item.lat,
+        centerLng: framing?.centerLng ?? item.lng,
+        zoom: framing?.zoom ?? Math.max(prev.zoom, 11.2),
+        startZoom: Math.min(framing ? framing.zoom - 1.4 : 6.5, prev.startZoom),
+        pins: nextPins,
+        routes: nextRoutes,
         text: {
           ...prev.text,
           placeName: item.name,
@@ -351,12 +579,42 @@ export function LocationStudioModal({
         },
       };
     });
-    setProgress(0);
-    setIsPlaying(true);
-    flashStatus(`Focused on ${item.name}`);
+    // Gentle confirmation chime immediately when pinning a stop!
+    const ctx = getPreviewAudioContext();
+    if (ctx && soundCfg.enabled && soundCfg.style !== "off") {
+      playArrivalChime(ctx, ctx.destination, soundCfg.style, soundCfg.volume * 0.7, mode === "append" ? scene.pins.length : 0);
+    }
+    replayAnimation();
+    flashStatus(mode === "append" ? `Pinned Stop #${scene.pins.length + 1}: ${item.name}` : `Focused on ${item.name}`);
   };
 
-  // Handle canvas pointer interactions (Pan / Select / Add Pin / Add Route Point / Draw Region)
+  // Reorder sequential stops up/down
+  const movePinOrder = (index: number, dir: -1 | 1) => {
+    setScene((prev) => {
+      const target = index + dir;
+      if (target < 0 || target >= prev.pins.length) return prev;
+      const nextPins = [...prev.pins];
+      const [moved] = nextPins.splice(index, 1);
+      nextPins.splice(target, 0, moved);
+      return {
+        ...prev,
+        pins: nextPins,
+        routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
+      };
+    });
+  };
+
+  const removePin = (id: string) => {
+    setScene((prev) => {
+      const nextPins = prev.pins.filter((p) => p.id !== id);
+      return {
+        ...prev,
+        pins: nextPins,
+        routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
+      };
+    });
+  };
+
   const getCanvasPoint = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current!;
     const rect = canvas.getBoundingClientRect();
@@ -413,22 +671,32 @@ export function LocationStudioModal({
 
     if (interactionMode === "pin") {
       const pinId = uid("pin");
-      const pinColor = PIN_COLORS[scene.pins.length % PIN_COLORS.length];
+      const stopIdx = scene.pins.length;
       const newPin: LocationPin = {
         id: pinId,
-        label: `Pin ${scene.pins.length + 1}`,
+        label: `Stop ${stopIdx + 1}`,
         detail: `${coord.lat.toFixed(4)}, ${coord.lng.toFixed(4)}`,
         lat: coord.lat,
         lng: coord.lng,
-        color: pinColor,
+        color: PIN_COLORS[stopIdx % PIN_COLORS.length],
         style: "pin",
-        calloutOffset: { x: scene.pins.length % 2 === 0 ? -170 : 170, y: -90 },
+        calloutOffset: { x: stopIdx % 2 === 0 ? -170 : 170, y: -90 },
       };
-      setScene((prev) => ({ ...prev, pins: [...prev.pins, newPin] }));
+      setScene((prev) => {
+        const nextPins = [...prev.pins, newPin];
+        return {
+          ...prev,
+          pins: nextPins,
+          routes: prev.autoConnectPins ? syncRouteWithPins(prev, nextPins) : prev.routes,
+        };
+      });
+      const ctx = getPreviewAudioContext();
+      if (ctx && soundCfg.enabled && soundCfg.style !== "off") {
+        playArrivalChime(ctx, ctx.destination, soundCfg.style, soundCfg.volume * 0.7, stopIdx);
+      }
       setProgress(1);
-      flashStatus("Added location pin on map");
+      flashStatus(`Pinned Stop #${stopIdx + 1} on map`);
 
-      // Best-effort reverse geocode to populate place name, district & country
       try {
         const res = await fetch(`/api/geocode/reverse?lat=${coord.lat}&lng=${coord.lng}`);
         if (res.ok) {
@@ -457,7 +725,7 @@ export function LocationStudioModal({
           }
         }
       } catch {
-        // Silent fallback to coordinates
+        // Silent fallback
       }
     } else if (interactionMode === "route") {
       setScene((prev) => {
@@ -523,7 +791,6 @@ export function LocationStudioModal({
     }));
   };
 
-  // Upload custom map image / Before & After map / Callout pin photo
   const handleCustomMapUpload = (e: React.ChangeEvent<HTMLInputElement>, target: "primary" | "after") => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -550,36 +817,40 @@ export function LocationStudioModal({
     e.target.value = "";
   };
 
-  // Export snapshot PNG
+  // Export PNG at exact chosen resolution preset
   const handleExportPng = () => {
+    setExportMenuOpen(false);
     const canvas = document.createElement("canvas");
-    canvas.width = 1280;
-    canvas.height = 720;
+    canvas.width = activeSize.width;
+    canvas.height = activeSize.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     try {
-      renderLocationScene(ctx, scene, 1280, 720, progress);
+      renderLocationScene(ctx, scene, activeSize.width, activeSize.height, progress);
       const url = canvas.toDataURL("image/png");
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${(scene.text.placeName || "location-map").replace(/[^a-z0-9-_]+/gi, "_")}.png`;
+      a.download = `${(scene.text.placeName || "location-map").replace(/[^a-z0-9-_]+/gi, "_")}_${activeSize.width}x${activeSize.height}.png`;
       a.click();
-      flashStatus("Exported high-res PNG snapshot");
+      flashStatus(`Downloaded PNG (${activeSize.width}×${activeSize.height})`);
     } catch {
       flashStatus("Tip: Import a local map image if remote tiles restrict export.");
     }
   };
 
-  // Render animated WebM video clip and send directly to DrishyaCut timeline
-  const handleRenderToTimeline = async () => {
+  // Render animated WebM video WITH mixed soft Web Audio arrival chimes!
+  // destination = "download" saves file straight to PC, "timeline" imports into DrishyaCut!
+  const handleRenderClip = async (destination: "download" | "timeline") => {
     if (rendering) return;
+    setExportMenuOpen(false);
     setIsPlaying(false);
     setRendering(true);
     setRenderPct(4);
+    setRenderActionLabel(destination === "download" ? `Downloading ${activeSize.ratio}` : "Adding to Timeline");
 
     const exportCanvas = document.createElement("canvas");
-    exportCanvas.width = 1280;
-    exportCanvas.height = 720;
+    exportCanvas.width = activeSize.width;
+    exportCanvas.height = activeSize.height;
     const ctx = exportCanvas.getContext("2d");
     if (!ctx) {
       setRendering(false);
@@ -587,22 +858,44 @@ export function LocationStudioModal({
       return;
     }
 
-    // Pre-warm current tiles briefly before recording
-    renderLocationScene(ctx, scene, 1280, 720, 0);
-    await new Promise((r) => setTimeout(r, 250));
+    // Warm tiles before recording starts
+    renderLocationScene(ctx, scene, activeSize.width, activeSize.height, 0);
+    await new Promise((r) => setTimeout(r, 260));
 
+    let recordAudioCtx: AudioContext | null = null;
     try {
       const fps = 30;
-      const stream = exportCanvas.captureStream(fps);
-      const mimeType = MediaRecorder.isTypeSupported("video/webm;codecs=vp9")
-        ? "video/webm;codecs=vp9"
-        : MediaRecorder.isTypeSupported("video/webm;codecs=vp8")
-        ? "video/webm;codecs=vp8"
-        : "video/webm";
+      const videoStream = exportCanvas.captureStream(fps);
+      const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-      const recorder = new MediaRecorder(stream, {
+      const sCfg = sceneRef.current.sound ?? { enabled: true, style: "bell" as ChimeStyle, volume: 0.6 };
+      const shouldRecordSound = sCfg.enabled && sCfg.style !== "off" && sCfg.volume > 0.01;
+      let audioDest: MediaStreamAudioDestinationNode | null = null;
+
+      if (shouldRecordSound) {
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (AudioCtx) {
+          recordAudioCtx = new AudioCtx();
+          if (recordAudioCtx.state === "suspended") await recordAudioCtx.resume().catch(() => {});
+          audioDest = recordAudioCtx.createMediaStreamDestination();
+          combinedTracks.push(...audioDest.stream.getAudioTracks());
+        }
+      }
+
+      const combinedStream = new MediaStream(combinedTracks);
+      const preferredTypes = [
+        "video/webm;codecs=vp9,opus",
+        "video/webm;codecs=vp8,opus",
+        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp8",
+        "video/webm",
+      ];
+      const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "video/webm";
+
+      const isFhd = activeSize.width * activeSize.height >= 1920 * 1000;
+      const recorder = new MediaRecorder(combinedStream, {
         mimeType,
-        videoBitsPerSecond: 6_000_000,
+        videoBitsPerSecond: isFhd ? 8_500_000 : 5_500_000,
       });
 
       const chunks: Blob[] = [];
@@ -611,11 +904,14 @@ export function LocationStudioModal({
       };
 
       const donePromise = new Promise<Blob>((resolve, reject) => {
-        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType.split(";")[0] }));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
         recorder.onerror = () => reject(new Error("Recorder failed"));
       });
 
-      const durationMs = Math.max(2000, scene.durationSec * 1000);
+      const durationMs = Math.max(2000, sceneRef.current.durationSec * 1000);
+      const arrivalFracs = computeStopArrivalFractions(sceneRef.current);
+      const fired = new Set<number>();
+
       recorder.start();
       const startTime = performance.now();
 
@@ -623,12 +919,23 @@ export function LocationStudioModal({
         const step = () => {
           const elapsed = performance.now() - startTime;
           const p = Math.min(1, elapsed / durationMs);
-          renderLocationScene(ctx, sceneRef.current, 1280, 720, p);
+          renderLocationScene(ctx, sceneRef.current, activeSize.width, activeSize.height, p);
+
+          if (shouldRecordSound && recordAudioCtx && audioDest) {
+            arrivalFracs.forEach((f, idx) => {
+              if (p >= f && !fired.has(idx)) {
+                fired.add(idx);
+                playArrivalChime(recordAudioCtx!, audioDest!, sCfg.style, sCfg.volume, idx);
+              }
+            });
+          }
+
           setRenderPct(Math.round(p * 100));
           if (p < 1) {
             setTimeout(step, Math.round(1000 / fps));
           } else {
-            resolve();
+            // Brief tail so final chime finishes naturally
+            setTimeout(resolve, shouldRecordSound ? 550 : 100);
           }
         };
         step();
@@ -639,22 +946,36 @@ export function LocationStudioModal({
       const safeTitle = scene.text.placeName
         ? `${scene.text.placeName} - ${activeTemplate.name}`
         : activeTemplate.name;
+      const filename = `${safeTitle.replace(/[^a-z0-9-_]+/gi, "_")}_${activeSize.width}x${activeSize.height}.webm`;
 
-      await onImportToTimeline({
-        blob,
-        filename: `${safeTitle.replace(/[^a-z0-9-_]+/gi, "_")}.webm`,
-        mimeType: "video/webm",
-        durationSec: scene.durationSec,
-        title: safeTitle,
-      });
+      if (destination === "download") {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        flashStatus(`Downloaded ${activeSize.width}×${activeSize.height} video!`);
+      } else {
+        await onImportToTimeline({
+          blob,
+          filename,
+          mimeType: "video/webm",
+          durationSec: scene.durationSec,
+          title: safeTitle,
+        });
+        onClose();
+      }
+
       setRendering(false);
       setRenderPct(0);
-      onClose();
     } catch (err) {
       console.error("Location studio render error:", err);
       setRendering(false);
       setRenderPct(0);
       flashStatus("Export blocked by remote tiles. Try importing a custom map image or Dark mode.");
+    } finally {
+      recordAudioCtx?.close().catch(() => {});
     }
   };
 
@@ -674,30 +995,12 @@ export function LocationStudioModal({
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
       <div className="w-full max-w-[1440px] h-[94vh] bg-[#0e1118] border border-[#262d3f] rounded-2xl shadow-2xl flex flex-col overflow-hidden text-[#e6e8f0]">
         {/* Hidden File Inputs */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => handleCustomMapUpload(e, "primary")}
-        />
-        <input
-          ref={afterFileInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => handleCustomMapUpload(e, "after")}
-        />
-        <input
-          ref={pinPhotoInputRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={handlePinPhotoUpload}
-        />
+        <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => handleCustomMapUpload(e, "primary")} />
+        <input ref={afterFileInputRef} type="file" accept="image/*" className="hidden" onChange={(e) => handleCustomMapUpload(e, "after")} />
+        <input ref={pinPhotoInputRef} type="file" accept="image/*" className="hidden" onChange={handlePinPhotoUpload} />
 
         {/* Top Header */}
-        <div className="h-14 shrink-0 bg-[#121621] border-b border-[#23293a] px-4 flex items-center justify-between gap-3">
+        <div className="h-14 shrink-0 bg-[#121621] border-b border-[#23293a] px-4 flex items-center justify-between gap-3 relative z-30">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-[#0d2824] border border-[#1c5c50] flex items-center justify-center shrink-0">
               <MapPin className="w-4 h-4 text-[#34d399]" />
@@ -705,56 +1008,125 @@ export function LocationStudioModal({
             <div className="min-w-0">
               <div className="text-sm font-bold text-white flex items-center gap-2">
                 <span>Location Studio</span>
-                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#182234] text-[#38bdf8] border border-[#2a3f5f]">
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#182234] text-[#38bdf8] border border-[#2a3f5f] truncate">
                   {activeTemplate.name}
                 </span>
               </div>
-              <div className="text-[11px] text-[#7f89a1] truncate">
-                Animated newsroom maps, 3D flyovers, routes, boundaries & custom callouts
+              <div className="text-[11px] text-[#7f89a1] truncate hidden sm:block">
+                Search or enable GPS, pin sequential stops with soft chime & download in any size
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {statusMsg && (
-              <div className="hidden lg:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#112622] border border-[#1d5449] text-[11px] text-[#6ee7b7]">
+              <div className="hidden xl:flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#112622] border border-[#1d5449] text-[11px] text-[#6ee7b7]">
                 <Sparkles className="w-3 h-3" />
                 <span>{statusMsg}</span>
               </div>
             )}
-            <button
-              onClick={() => fileInputRef.current?.click()}
-              className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#191f2d] hover:bg-[#232b3e] border border-[#2c354c] text-xs font-medium text-[#d5dae8] cursor-pointer"
-              title="Import your own map or satellite image"
-            >
-              <Upload className="w-3.5 h-3.5 text-[#38bdf8]" />
-              <span>Import Map</span>
-            </button>
-            <button
-              onClick={handleExportPng}
+
+            {/* Quick Frame Size Switcher */}
+            <select
+              value={exportSizeId}
+              onChange={(e) => setExportSizeId(e.target.value as ExportSizePresetId)}
               disabled={rendering}
-              className="hidden md:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#191f2d] hover:bg-[#232b3e] border border-[#2c354c] text-xs font-medium text-[#d5dae8] cursor-pointer disabled:opacity-50"
+              title="Preview & download aspect ratio / size"
+              className="hidden sm:block bg-[#181e2c] hover:bg-[#20283b] border border-[#2c364f] rounded-lg px-2 py-1.5 text-[11px] font-medium text-[#e2e8f0] outline-none cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>PNG</span>
-            </button>
-            <button
-              onClick={handleRenderToTimeline}
-              disabled={rendering}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#e85d35] hover:bg-[#f26d46] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-            >
-              {rendering ? (
-                <>
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Rendering {renderPct}%</span>
-                </>
-              ) : (
-                <>
-                  <Film className="w-3.5 h-3.5" />
-                  <span>Add to Timeline</span>
-                </>
+              {EXPORT_SIZE_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.ratio} · {p.label} ({p.width}×{p.height})
+                </option>
+              ))}
+            </select>
+
+            {/* Multi-size Download / Export Dropdown */}
+            <div className="relative" ref={exportMenuRef}>
+              <button
+                onClick={() => setExportMenuOpen((v) => !v)}
+                disabled={rendering}
+                className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#e85d35] hover:bg-[#f26d46] text-white text-xs font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+              >
+                {rendering ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>{renderActionLabel} {renderPct}%</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download Clip</span>
+                    <ChevronDown className="w-3.5 h-3.5 opacity-85" />
+                  </>
+                )}
+              </button>
+
+              {exportMenuOpen && !rendering && (
+                <div className="absolute right-0 top-full mt-2 w-[310px] rounded-xl bg-[#141824] border border-[#2e3750] shadow-2xl p-3 space-y-3 z-50">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                      Choose Output Size
+                    </span>
+                    <span className="text-[10px] font-mono text-[#38bdf8]">
+                      {activeSize.width}×{activeSize.height}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {EXPORT_SIZE_PRESETS.map((p) => {
+                      const active = p.id === exportSizeId;
+                      return (
+                        <button
+                          key={p.id}
+                          onClick={() => setExportSizeId(p.id)}
+                          className={`text-left px-2.5 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[#1a2940] border-[#38bdf8] text-white"
+                              : "bg-[#10141f] border-[#252d42] text-[#cbd5e1] hover:border-[#3c4a6b]"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-bold">{p.ratio}</span>
+                            <span className="text-[9.5px] text-[#7f8aa5]">{p.label}</span>
+                          </div>
+                          <div className="text-[9.5px] font-mono text-[#94a3b8] mt-0.5">
+                            {p.width}×{p.height} · {p.platformHint}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#232a3d] space-y-1.5">
+                    <button
+                      onClick={() => handleRenderClip("download")}
+                      className="w-full flex items-center justify-center gap-2 py-2 rounded-lg bg-[#e85d35] hover:bg-[#f26d46] text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Video (.webm)</span>
+                    </button>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        onClick={handleExportPng}
+                        className="flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[#1b2233] hover:bg-[#242e44] border border-[#2f3b56] text-[11px] font-medium text-[#e2e8f0] cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#38bdf8]" />
+                        <span>Save PNG</span>
+                      </button>
+                      <button
+                        onClick={() => handleRenderClip("timeline")}
+                        className="flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-[#132924] hover:bg-[#1a3831] border border-[#245e50] text-[11px] font-medium text-[#a7f3d0] cursor-pointer"
+                      >
+                        <Film className="w-3.5 h-3.5" />
+                        <span>Add to Timeline</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
               )}
-            </button>
+            </div>
+
             <button
               onClick={onClose}
               disabled={rendering}
@@ -772,8 +1144,8 @@ export function LocationStudioModal({
           <div className="w-[74px] shrink-0 bg-[#10131c] border-r border-[#212737] flex flex-col items-center py-2 gap-1">
             {(
               [
-                { id: "templates", icon: Layers, label: "Templates" },
                 { id: "search", icon: Search, label: "Search" },
+                { id: "templates", icon: Layers, label: "Templates" },
                 { id: "route", icon: Route, label: "Route" },
                 { id: "map", icon: MapIcon, label: "Map" },
                 { id: "text", icon: Type, label: "Text" },
@@ -800,7 +1172,234 @@ export function LocationStudioModal({
           </div>
 
           {/* Left Tool Inspector Panel */}
-          <div className="w-[310px] shrink-0 bg-[#121621] border-r border-[#23293a] overflow-y-auto p-3 space-y-3">
+          <div className="w-[320px] shrink-0 bg-[#121621] border-r border-[#23293a] overflow-y-auto p-3 space-y-3">
+            {/* SEARCH & SEQUENTIAL PINS TAB */}
+            {activeTab === "search" && (
+              <div className="space-y-3.5">
+                {/* Enable Live GPS Location Button */}
+                <button
+                  onClick={handleUseMyLocation}
+                  disabled={locatingGps}
+                  className="w-full py-2 px-3 rounded-xl bg-[#112824] hover:bg-[#163630] border border-[#206154] text-xs font-semibold text-[#6ee7b7] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {locatingGps ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Detecting Location...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LocateFixed className="w-3.5 h-3.5" />
+                      <span>Turn On My Location (GPS)</span>
+                    </>
+                  )}
+                </button>
+
+                <form onSubmit={handleSearch} className="space-y-2">
+                  <label className="text-xs font-semibold text-[#cbd5e1] flex items-center gap-1.5">
+                    <Search className="w-3.5 h-3.5 text-[#38bdf8]" />
+                    Search & Pin Next Stop
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Kathmandu, Pokhara, Chitwan..."
+                      className="flex-1 min-w-0 bg-[#0b0e15] border border-[#2a3247] focus:border-[#38bdf8] rounded-lg px-2.5 py-2 text-xs text-white outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={searching}
+                      className="px-3 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Find"}
+                    </button>
+                  </div>
+                  {searchError && (
+                    <div className="text-[11px] text-[#fca5a5] bg-[#2a1418] border border-[#5c262e] rounded-lg px-2.5 py-1.5">
+                      {searchError}
+                    </div>
+                  )}
+                  {searchResults.length > 0 && (
+                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                      {searchResults.map((item) => (
+                        <div
+                          key={item.id}
+                          className="px-2.5 py-2 rounded-lg bg-[#161c29] border border-[#263147] flex items-center justify-between gap-2"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => addStopFromSearch(item, "replace")}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            title="Focus map on this location"
+                          >
+                            <div className="text-xs font-semibold text-white truncate">{item.name}</div>
+                            <div className="text-[10px] text-[#8390ab] truncate">{item.displayName}</div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => addStopFromSearch(item, "append")}
+                            className="shrink-0 flex items-center gap-1 px-2 py-1 rounded-md bg-[#1c324a] hover:bg-[#254463] border border-[#325b82] text-[10px] font-semibold text-[#7dd3fc] cursor-pointer"
+                            title="Pin as next stop in sequence"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Pin</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </form>
+
+                {/* Auto-connect toggle */}
+                <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#151a26] border border-[#242c40] text-[11px] text-[#cbd5e1] cursor-pointer">
+                  <span>Auto-connect pinned stops with route</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(scene.autoConnectPins)}
+                    onChange={(e) => {
+                      const on = e.target.checked;
+                      setScene((prev) => ({
+                        ...prev,
+                        autoConnectPins: on,
+                        routes: on ? syncRouteWithPins(prev, prev.pins) : prev.routes,
+                      }));
+                    }}
+                  />
+                </label>
+
+                {/* Sequential Pinned Stops List */}
+                <div className="pt-2 border-t border-[#22293b] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#cbd5e1]">
+                      Pinned Stops ({scene.pins.length})
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() => {
+                          setInteractionMode("pin");
+                          flashStatus("Click anywhere on the map to pin the next stop");
+                        }}
+                        className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a293d] hover:bg-[#243852] border border-[#2e4d70] text-[10.5px] font-semibold text-[#7dd3fc] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Map Pin
+                      </button>
+                      {scene.pins.length > 0 && (
+                        <button
+                          onClick={() =>
+                            setScene((prev) => ({
+                              ...prev,
+                              pins: [],
+                              routes: prev.autoConnectPins ? [] : prev.routes,
+                            }))
+                          }
+                          className="px-1.5 py-1 rounded-md text-[10px] text-[#fca5a5] hover:bg-[#2c191d] cursor-pointer"
+                          title="Clear all stops"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-[290px] overflow-y-auto pr-0.5">
+                    {scene.pins.map((pin, idx) => (
+                      <div
+                        key={pin.id}
+                        className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="w-5 h-5 rounded-full shrink-0 border border-white/60 text-[10px] font-bold text-white flex items-center justify-center"
+                            style={{ backgroundColor: pin.color }}
+                          >
+                            {idx + 1}
+                          </span>
+                          <input
+                            type="text"
+                            value={pin.label}
+                            onChange={(e) => updatePin(pin.id, { label: e.target.value })}
+                            className="flex-1 min-w-0 bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-xs text-white outline-none"
+                          />
+                          <button
+                            onClick={() => movePinOrder(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-0.5 text-[#7d87a0] hover:text-white disabled:opacity-25 cursor-pointer"
+                            title="Move stop earlier"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => movePinOrder(idx, 1)}
+                            disabled={idx === scene.pins.length - 1}
+                            className="p-0.5 text-[#7d87a0] hover:text-white disabled:opacity-25 cursor-pointer"
+                            title="Move stop later"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => removePin(pin.id)}
+                            className="p-0.5 text-[#7d87a0] hover:text-[#f87171] cursor-pointer"
+                            title="Remove stop"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        <input
+                          type="text"
+                          value={pin.detail}
+                          onChange={(e) => updatePin(pin.id, { detail: e.target.value })}
+                          placeholder="Event details / subtitle"
+                          className="w-full bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-[11px] text-[#cbd5e1] outline-none"
+                        />
+
+                        <div className="flex items-center justify-between gap-2">
+                          <select
+                            value={pin.style}
+                            onChange={(e) => updatePin(pin.id, { style: e.target.value as PinIconStyle })}
+                            className="bg-[#0c1018] border border-[#283146] rounded px-1.5 py-1 text-[10.5px] text-[#cbd5e1] outline-none"
+                          >
+                            <option value="pin">Map Pin</option>
+                            <option value="alert">Incident Alert</option>
+                            <option value="target">Radar Target</option>
+                            <option value="dot">Pulse Dot</option>
+                            <option value="camera">Camera Spot</option>
+                          </select>
+
+                          <button
+                            onClick={() => {
+                              photoTargetPinIdRef.current = pin.id;
+                              pinPhotoInputRef.current?.click();
+                            }}
+                            className="flex items-center gap-1 px-2 py-1 rounded bg-[#1f293b] hover:bg-[#2a3850] text-[10px] font-medium text-[#cbd5e1] cursor-pointer"
+                          >
+                            <ImagePlus className="w-3 h-3 text-[#38bdf8]" />
+                            {pin.photoUrl ? "Change Photo" : "Photo"}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          {PIN_COLORS.map((col) => (
+                            <button
+                              key={col}
+                              onClick={() => updatePin(pin.id, { color: col })}
+                              className={`w-4 h-4 rounded-full cursor-pointer ${
+                                pin.color === col ? "ring-2 ring-white ring-offset-1 ring-offset-[#161b27]" : ""
+                              }`}
+                              style={{ backgroundColor: col }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* TEMPLATES TAB */}
             {activeTab === "templates" && (
               <>
@@ -847,153 +1446,6 @@ export function LocationStudioModal({
               </>
             )}
 
-            {/* SEARCH & PINS TAB */}
-            {activeTab === "search" && (
-              <div className="space-y-4">
-                <form onSubmit={handleSearch} className="space-y-2">
-                  <label className="text-xs font-semibold text-[#cbd5e1] flex items-center gap-1.5">
-                    <Search className="w-3.5 h-3.5 text-[#38bdf8]" />
-                    Search Location
-                  </label>
-                  <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="City, district, landmark..."
-                      className="flex-1 min-w-0 bg-[#0b0e15] border border-[#2a3247] focus:border-[#38bdf8] rounded-lg px-2.5 py-2 text-xs text-white outline-none"
-                    />
-                    <button
-                      type="submit"
-                      disabled={searching}
-                      className="px-3 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-                    >
-                      {searching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Find"}
-                    </button>
-                  </div>
-                  {searchError && (
-                    <div className="text-[11px] text-[#fca5a5] bg-[#2a1418] border border-[#5c262e] rounded-lg px-2.5 py-1.5">
-                      {searchError}
-                    </div>
-                  )}
-                  {searchResults.length > 0 && (
-                    <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
-                      {searchResults.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => selectSearchResult(item)}
-                          className="w-full text-left px-2.5 py-2 rounded-lg bg-[#161c29] hover:bg-[#1e293b] border border-[#263147] cursor-pointer"
-                        >
-                          <div className="text-xs font-semibold text-white truncate">{item.name}</div>
-                          <div className="text-[10px] text-[#8390ab] truncate">{item.displayName}</div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </form>
-
-                {/* Quick Mode Action */}
-                <div className="pt-3 border-t border-[#22293b] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-[#cbd5e1]">
-                      Location Pins ({scene.pins.length})
-                    </span>
-                    <button
-                      onClick={() => {
-                        setInteractionMode("pin");
-                        flashStatus("Click anywhere on the map to drop a pin");
-                      }}
-                      className="flex items-center gap-1 px-2 py-1 rounded-md bg-[#1a293d] hover:bg-[#243852] border border-[#2e4d70] text-[11px] font-semibold text-[#7dd3fc] cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      Add Location Pin
-                    </button>
-                  </div>
-
-                  <div className="space-y-2 max-h-[340px] overflow-y-auto pr-0.5">
-                    {scene.pins.map((pin) => (
-                      <div
-                        key={pin.id}
-                        className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className="w-3 h-3 rounded-full shrink-0 border border-white/60"
-                            style={{ backgroundColor: pin.color }}
-                          />
-                          <input
-                            type="text"
-                            value={pin.label}
-                            onChange={(e) => updatePin(pin.id, { label: e.target.value })}
-                            className="flex-1 min-w-0 bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-xs text-white outline-none"
-                          />
-                          <button
-                            onClick={() =>
-                              setScene((prev) => ({
-                                ...prev,
-                                pins: prev.pins.filter((p) => p.id !== pin.id),
-                              }))
-                            }
-                            className="p-1 text-[#7d87a0] hover:text-[#f87171] cursor-pointer"
-                            title="Remove pin"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-
-                        <input
-                          type="text"
-                          value={pin.detail}
-                          onChange={(e) => updatePin(pin.id, { detail: e.target.value })}
-                          placeholder="Event details / subtitle"
-                          className="w-full bg-[#0c1018] border border-[#283146] rounded px-2 py-1 text-[11px] text-[#cbd5e1] outline-none"
-                        />
-
-                        <div className="flex items-center justify-between gap-2">
-                          <select
-                            value={pin.style}
-                            onChange={(e) => updatePin(pin.id, { style: e.target.value as PinIconStyle })}
-                            className="bg-[#0c1018] border border-[#283146] rounded px-1.5 py-1 text-[10.5px] text-[#cbd5e1] outline-none"
-                          >
-                            <option value="pin">Map Pin</option>
-                            <option value="alert">Incident Alert</option>
-                            <option value="target">Radar Target</option>
-                            <option value="dot">Pulse Dot</option>
-                            <option value="camera">Camera Spot</option>
-                          </select>
-
-                          <button
-                            onClick={() => {
-                              photoTargetPinIdRef.current = pin.id;
-                              pinPhotoInputRef.current?.click();
-                            }}
-                            className="flex items-center gap-1 px-2 py-1 rounded bg-[#1f293b] hover:bg-[#2a3850] text-[10px] font-medium text-[#cbd5e1] cursor-pointer"
-                          >
-                            <ImagePlus className="w-3 h-3 text-[#38bdf8]" />
-                            {pin.photoUrl ? "Change Photo" : "Callout Photo"}
-                          </button>
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          {PIN_COLORS.map((col) => (
-                            <button
-                              key={col}
-                              onClick={() => updatePin(pin.id, { color: col })}
-                              className={`w-4 h-4 rounded-full cursor-pointer ${
-                                pin.color === col ? "ring-2 ring-white ring-offset-1 ring-offset-[#161b27]" : ""
-                              }`}
-                              style={{ backgroundColor: col }}
-                            />
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* ROUTE & REGION TAB */}
             {activeTab === "route" && (
               <div className="space-y-4">
@@ -1001,7 +1453,7 @@ export function LocationStudioModal({
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-[#cbd5e1] flex items-center gap-1.5">
                       <Route className="w-3.5 h-3.5 text-[#f59e0b]" />
-                      Add Route
+                      Route Path
                     </span>
                     <button
                       onClick={() => {
@@ -1031,9 +1483,7 @@ export function LocationStudioModal({
                             onChange={(e) =>
                               setScene((prev) => ({
                                 ...prev,
-                                routes: prev.routes.map((r, i) =>
-                                  i === 0 ? { ...r, curved: e.target.checked } : r
-                                ),
+                                routes: prev.routes.map((r, i) => (i === 0 ? { ...r, curved: e.target.checked } : r)),
                               }))
                             }
                           />
@@ -1046,9 +1496,7 @@ export function LocationStudioModal({
                             onChange={(e) =>
                               setScene((prev) => ({
                                 ...prev,
-                                routes: prev.routes.map((r, i) =>
-                                  i === 0 ? { ...r, dashed: e.target.checked } : r
-                                ),
+                                routes: prev.routes.map((r, i) => (i === 0 ? { ...r, dashed: e.target.checked } : r)),
                               }))
                             }
                           />
@@ -1061,9 +1509,7 @@ export function LocationStudioModal({
                             onChange={(e) =>
                               setScene((prev) => ({
                                 ...prev,
-                                routes: prev.routes.map((r, i) =>
-                                  i === 0 ? { ...r, showMarker: e.target.checked } : r
-                                ),
+                                routes: prev.routes.map((r, i) => (i === 0 ? { ...r, showMarker: e.target.checked } : r)),
                               }))
                             }
                           />
@@ -1081,9 +1527,7 @@ export function LocationStudioModal({
                           onChange={(e) =>
                             setScene((prev) => ({
                               ...prev,
-                              routes: prev.routes.map((r, i) =>
-                                i === 0 ? { ...r, width: Number(e.target.value) } : r
-                              ),
+                              routes: prev.routes.map((r, i) => (i === 0 ? { ...r, width: Number(e.target.value) } : r)),
                             }))
                           }
                           className="flex-1 accent-[#f59e0b]"
@@ -1096,14 +1540,10 @@ export function LocationStudioModal({
                             onClick={() =>
                               setScene((prev) => ({
                                 ...prev,
-                                routes: prev.routes.map((r, i) =>
-                                  i === 0 ? { ...r, color: col } : r
-                                ),
+                                routes: prev.routes.map((r, i) => (i === 0 ? { ...r, color: col } : r)),
                               }))
                             }
-                            className={`w-4 h-4 rounded-full cursor-pointer ${
-                              primaryRoute.color === col ? "ring-2 ring-white" : ""
-                            }`}
+                            className={`w-4 h-4 rounded-full cursor-pointer ${primaryRoute.color === col ? "ring-2 ring-white" : ""}`}
                             style={{ backgroundColor: col }}
                           />
                         ))}
@@ -1114,16 +1554,11 @@ export function LocationStudioModal({
                             if (scene.pins.length >= 2) {
                               setScene((prev) => ({
                                 ...prev,
-                                routes: [
-                                  {
-                                    ...primaryRoute,
-                                    points: prev.pins.map((p) => ({ lat: p.lat, lng: p.lng })),
-                                  },
-                                ],
+                                routes: syncRouteWithPins(prev, prev.pins),
                               }));
-                              flashStatus("Connected all pins as route");
+                              flashStatus("Connected all pinned stops");
                             } else {
-                              flashStatus("Add at least 2 pins first");
+                              flashStatus("Pin at least 2 stops first");
                             }
                           }}
                           className="flex-1 py-1.5 rounded-md bg-[#202a3f] hover:bg-[#2a3854] text-[10.5px] font-medium cursor-pointer"
@@ -1140,9 +1575,78 @@ export function LocationStudioModal({
                     </div>
                   ) : (
                     <div className="text-[11px] text-[#838da6] bg-[#161b27] border border-dashed border-[#2b3449] rounded-xl p-3">
-                      Click <strong>+ Click Route Pt</strong> above and click locations on the map to build an animated route.
+                      Search & pin stops in order, or click <strong>+ Click Route Pt</strong> to trace on the map.
                     </div>
                   )}
+                </div>
+
+                {/* Soft Arrival Sound Settings */}
+                <div className="pt-3 border-t border-[#22293b] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[#cbd5e1] flex items-center gap-1.5">
+                      <Volume2 className="w-3.5 h-3.5 text-[#38bdf8]" />
+                      Pin Arrival Sound
+                    </span>
+                    <button
+                      onClick={() => {
+                        const ctx = getPreviewAudioContext();
+                        if (ctx) playArrivalChime(ctx, ctx.destination, soundCfg.style === "off" ? "bell" : soundCfg.style, soundCfg.volume, 0);
+                      }}
+                      className="text-[10.5px] px-2 py-0.5 rounded bg-[#1a293d] hover:bg-[#243852] text-[#7dd3fc] cursor-pointer"
+                    >
+                      Test Sound
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {CHIME_STYLES.map((c) => {
+                      const active = (soundCfg.enabled ? soundCfg.style : "off") === c.id;
+                      return (
+                        <button
+                          key={c.id}
+                          onClick={() => {
+                            setScene((prev) => ({
+                              ...prev,
+                              sound: {
+                                enabled: c.id !== "off",
+                                style: c.id,
+                                volume: prev.sound?.volume ?? 0.6,
+                              },
+                            }));
+                            if (c.id !== "off") {
+                              const ctx = getPreviewAudioContext();
+                              if (ctx) playArrivalChime(ctx, ctx.destination, c.id, soundCfg.volume, 1);
+                            }
+                          }}
+                          className={`py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer ${
+                            active
+                              ? "bg-[#1a2940] border-[#38bdf8] text-white"
+                              : "bg-[#161b27] border-[#252e42] text-[#94a3b8]"
+                          }`}
+                        >
+                          {c.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <span className="text-[#8d97b0] w-14">Volume</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={soundCfg.volume}
+                      onChange={(e) =>
+                        setScene((prev) => ({
+                          ...prev,
+                          sound: { ...soundCfg, volume: Number(e.target.value) },
+                        }))
+                      }
+                      className="flex-1 accent-[#38bdf8]"
+                    />
+                  </div>
                 </div>
 
                 {/* District / Region Boundary */}
@@ -1169,9 +1673,7 @@ export function LocationStudioModal({
 
                   {primaryRegion ? (
                     <div className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2">
-                      <div className="text-[11px] text-[#94a3b8]">
-                        {primaryRegion.points.length} border vertices
-                      </div>
+                      <div className="text-[11px] text-[#94a3b8]">{primaryRegion.points.length} border vertices</div>
                       <div className="flex items-center gap-2">
                         <span className="text-[10.5px] text-[#8d97b0] w-14">Fill</span>
                         <input
@@ -1183,9 +1685,7 @@ export function LocationStudioModal({
                           onChange={(e) =>
                             setScene((prev) => ({
                               ...prev,
-                              regions: prev.regions.map((r, i) =>
-                                i === 0 ? { ...r, fillOpacity: Number(e.target.value) } : r
-                              ),
+                              regions: prev.regions.map((r, i) => (i === 0 ? { ...r, fillOpacity: Number(e.target.value) } : r)),
                             }))
                           }
                           className="flex-1 accent-[#34d399]"
@@ -1199,9 +1699,7 @@ export function LocationStudioModal({
                             onChange={(e) =>
                               setScene((prev) => ({
                                 ...prev,
-                                regions: prev.regions.map((r, i) =>
-                                  i === 0 ? { ...r, glow: e.target.checked } : r
-                                ),
+                                regions: prev.regions.map((r, i) => (i === 0 ? { ...r, glow: e.target.checked } : r)),
                               }))
                             }
                           />
@@ -1217,7 +1715,7 @@ export function LocationStudioModal({
                     </div>
                   ) : (
                     <div className="text-[11px] text-[#838da6] bg-[#161b27] border border-dashed border-[#2b3449] rounded-xl p-3">
-                      Click <strong>+ Draw Border</strong> and click around any district or zone on the map.
+                      Click <strong>+ Draw Border</strong> and trace around any district on the map.
                     </div>
                   )}
                 </div>
@@ -1280,13 +1778,7 @@ export function LocationStudioModal({
                           max={0.95}
                           step={0.01}
                           value={scene.wipeSplit}
-                          onChange={(e) =>
-                            setScene((prev) => ({
-                              ...prev,
-                              autoWipeAnimate: false,
-                              wipeSplit: Number(e.target.value),
-                            }))
-                          }
+                          onChange={(e) => setScene((prev) => ({ ...prev, autoWipeAnimate: false, wipeSplit: Number(e.target.value) }))}
                           className="flex-1 accent-[#fbbf24]"
                         />
                       </div>
@@ -1307,12 +1799,7 @@ export function LocationStudioModal({
                     <input
                       type="checkbox"
                       checked={scene.text.showScaleGrid}
-                      onChange={(e) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          text: { ...prev.text, showScaleGrid: e.target.checked },
-                        }))
-                      }
+                      onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, showScaleGrid: e.target.checked } }))}
                     />
                     Tactical coordinate grid
                   </label>
@@ -1320,12 +1807,7 @@ export function LocationStudioModal({
                     <input
                       type="checkbox"
                       checked={scene.text.showCoords}
-                      onChange={(e) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          text: { ...prev.text, showCoords: e.target.checked },
-                        }))
-                      }
+                      onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, showCoords: e.target.checked } }))}
                     />
                     Live Lat/Lng HUD badge
                   </label>
@@ -1333,12 +1815,7 @@ export function LocationStudioModal({
                     <input
                       type="checkbox"
                       checked={scene.text.showCompass}
-                      onChange={(e) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          text: { ...prev.text, showCompass: e.target.checked },
-                        }))
-                      }
+                      onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, showCompass: e.target.checked } }))}
                     />
                     Compass rose
                   </label>
@@ -1355,12 +1832,7 @@ export function LocationStudioModal({
                     <input
                       type="checkbox"
                       checked={scene.text.showHeadline}
-                      onChange={(e) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          text: { ...prev.text, showHeadline: e.target.checked },
-                        }))
-                      }
+                      onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, showHeadline: e.target.checked } }))}
                     />
                     Show
                   </label>
@@ -1371,9 +1843,7 @@ export function LocationStudioModal({
                   <input
                     type="text"
                     value={scene.text.headline}
-                    onChange={(e) =>
-                      setScene((prev) => ({ ...prev, text: { ...prev.text, headline: e.target.value } }))
-                    }
+                    onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, headline: e.target.value } }))}
                     className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#38bdf8]"
                   />
                 </div>
@@ -1382,10 +1852,7 @@ export function LocationStudioModal({
                   <input
                     type="text"
                     value={scene.text.placeName}
-                    onChange={(e) =>
-                      setScene((prev) => ({ ...prev, text: { ...prev.text, placeName: e.target.value } }))
-                    }
-                    placeholder="e.g. Kathmandu, Pokhara..."
+                    onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, placeName: e.target.value } }))}
                     className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#38bdf8]"
                   />
                 </div>
@@ -1394,9 +1861,7 @@ export function LocationStudioModal({
                   <input
                     type="text"
                     value={scene.text.district}
-                    onChange={(e) =>
-                      setScene((prev) => ({ ...prev, text: { ...prev.text, district: e.target.value } }))
-                    }
+                    onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, district: e.target.value } }))}
                     className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#38bdf8]"
                   />
                 </div>
@@ -1405,9 +1870,7 @@ export function LocationStudioModal({
                   <input
                     type="text"
                     value={scene.text.country}
-                    onChange={(e) =>
-                      setScene((prev) => ({ ...prev, text: { ...prev.text, country: e.target.value } }))
-                    }
+                    onChange={(e) => setScene((prev) => ({ ...prev, text: { ...prev.text, country: e.target.value } }))}
                     className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#38bdf8]"
                   />
                 </div>
@@ -1418,10 +1881,7 @@ export function LocationStudioModal({
                     onChange={(e) =>
                       setScene((prev) => ({
                         ...prev,
-                        text: {
-                          ...prev.text,
-                          lowerThirdPosition: e.target.value as LocationStudioScene["text"]["lowerThirdPosition"],
-                        },
+                        text: { ...prev.text, lowerThirdPosition: e.target.value as LocationStudioScene["text"]["lowerThirdPosition"] },
                       }))
                     }
                     className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
@@ -1431,46 +1891,14 @@ export function LocationStudioModal({
                     <option value="top-left">Top Left</option>
                   </select>
                 </div>
-
-                {scene.templateId === "before-after-map" && (
-                  <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#22293b]">
-                    <div>
-                      <label className="block text-[10px] text-[#8d97b0] mb-1">Left Badge</label>
-                      <input
-                        type="text"
-                        value={scene.text.beforeLabel}
-                        onChange={(e) =>
-                          setScene((prev) => ({ ...prev, text: { ...prev.text, beforeLabel: e.target.value } }))
-                        }
-                        className="w-full bg-[#0b0e15] border border-[#2a3247] rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] text-[#8d97b0] mb-1">Right Badge</label>
-                      <input
-                        type="text"
-                        value={scene.text.afterLabel}
-                        onChange={(e) =>
-                          setScene((prev) => ({ ...prev, text: { ...prev.text, afterLabel: e.target.value } }))
-                        }
-                        className="w-full bg-[#0b0e15] border border-[#2a3247] rounded px-2 py-1 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-                )}
-
                 <div>
                   <label className="block text-[10.5px] text-[#8d97b0] mb-1.5">Accent Color</label>
                   <div className="flex items-center gap-1.5">
                     {PIN_COLORS.map((col) => (
                       <button
                         key={col}
-                        onClick={() =>
-                          setScene((prev) => ({ ...prev, text: { ...prev.text, accentColor: col } }))
-                        }
-                        className={`w-5 h-5 rounded-full cursor-pointer ${
-                          scene.text.accentColor === col ? "ring-2 ring-white ring-offset-1 ring-offset-[#121621]" : ""
-                        }`}
+                        onClick={() => setScene((prev) => ({ ...prev, text: { ...prev.text, accentColor: col } }))}
+                        className={`w-5 h-5 rounded-full cursor-pointer ${scene.text.accentColor === col ? "ring-2 ring-white ring-offset-1 ring-offset-[#121621]" : ""}`}
                         style={{ backgroundColor: col }}
                       />
                     ))}
@@ -1479,7 +1907,7 @@ export function LocationStudioModal({
               </div>
             )}
 
-            {/* 3D MAP & ANIMATION TAB */}
+            {/* 3D MAP TAB */}
             {activeTab === "3d" && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
@@ -1528,7 +1956,6 @@ export function LocationStudioModal({
                       className="w-full accent-[#a855f7]"
                     />
                   </div>
-
                   <div>
                     <div className="flex justify-between text-[11px] mb-1">
                       <span className="text-[#8d97b0]">Rotation / Bearing</span>
@@ -1548,7 +1975,6 @@ export function LocationStudioModal({
                       className="w-full accent-[#38bdf8]"
                     />
                   </div>
-
                   <div>
                     <div className="flex justify-between text-[11px] mb-1">
                       <span className="text-[#8d97b0]">Start Zoom</span>
@@ -1564,7 +1990,6 @@ export function LocationStudioModal({
                       className="w-full accent-[#38bdf8]"
                     />
                   </div>
-
                   <div>
                     <div className="flex justify-between text-[11px] mb-1">
                       <span className="text-[#8d97b0]">Target Zoom</span>
@@ -1580,7 +2005,6 @@ export function LocationStudioModal({
                       className="w-full accent-[#10b981]"
                     />
                   </div>
-
                   <div>
                     <div className="flex justify-between text-[11px] mb-1">
                       <span className="text-[#8d97b0]">Duration</span>
@@ -1595,32 +2019,11 @@ export function LocationStudioModal({
                       className="w-full accent-[#e85d35]"
                     />
                   </div>
-
-                  <div>
-                    <label className="block text-[10.5px] text-[#8d97b0] mb-1">Animation Easing</label>
-                    <select
-                      value={scene.easing}
-                      onChange={(e) =>
-                        setScene((prev) => ({ ...prev, easing: e.target.value as LocationStudioScene["easing"] }))
-                      }
-                      className="w-full bg-[#0b0e15] border border-[#2a3247] rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
-                    >
-                      <option value="cinematic">Cinematic Ease In-Out</option>
-                      <option value="smooth">Smooth Decelerate</option>
-                      <option value="linear">Linear Constant</option>
-                    </select>
-                  </div>
-
                   <label className="flex items-center gap-2 text-[11px] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={scene.camera3D.altitudeGlow}
-                      onChange={(e) =>
-                        setScene((prev) => ({
-                          ...prev,
-                          camera3D: { ...prev.camera3D, altitudeGlow: e.target.checked },
-                        }))
-                      }
+                      onChange={(e) => setScene((prev) => ({ ...prev, camera3D: { ...prev.camera3D, altitudeGlow: e.target.checked } }))}
                     />
                     Atmospheric horizon glow
                   </label>
@@ -1637,7 +2040,7 @@ export function LocationStudioModal({
                 {(
                   [
                     { id: "pan", icon: MousePointerClick, label: "Select on Map" },
-                    { id: "pin", icon: MapPin, label: "Add Location Pin" },
+                    { id: "pin", icon: MapPin, label: "Pin Next Stop" },
                     { id: "route", icon: Route, label: "Add Route" },
                     { id: "region", icon: Pentagon, label: "Draw Region" },
                   ] as Array<{ id: InteractionMode; icon: React.ComponentType<{ className?: string }>; label: string }>
@@ -1662,6 +2065,9 @@ export function LocationStudioModal({
               </div>
 
               <div className="flex items-center gap-1.5">
+                <span className="hidden md:inline text-[10.5px] font-mono text-[#64748b] mr-1">
+                  {activeSize.ratio} · {activeSize.width}×{activeSize.height}
+                </span>
                 <button
                   onClick={() => setScene((prev) => ({ ...prev, zoom: Math.max(2, prev.zoom - 0.8) }))}
                   className="p-1.5 rounded bg-[#181d29] hover:bg-[#232a3b] text-[#cbd5e1] cursor-pointer"
@@ -1694,13 +2100,20 @@ export function LocationStudioModal({
               </div>
             </div>
 
-            {/* Canvas Stage */}
+            {/* Canvas Stage — dynamically fits exact selected aspect ratio! */}
             <div className="flex-1 min-h-0 flex items-center justify-center p-3 overflow-hidden relative">
-              <div className="relative w-full max-w-[980px] aspect-video rounded-xl overflow-hidden border border-[#283146] shadow-2xl bg-[#070a10]">
+              <div
+                className="relative max-w-full max-h-full rounded-xl overflow-hidden border border-[#283146] shadow-2xl bg-[#070a10] flex items-center justify-center"
+                style={{
+                  aspectRatio: `${activeSize.width} / ${activeSize.height}`,
+                  height: activeSize.height > activeSize.width ? "100%" : undefined,
+                  width: activeSize.width >= activeSize.height ? "100%" : undefined,
+                }}
+              >
                 <canvas
                   ref={canvasRef}
-                  width={1280}
-                  height={720}
+                  width={previewDims.width}
+                  height={previewDims.height}
                   onMouseDown={handleCanvasMouseDown}
                   onMouseMove={handleCanvasMouseMove}
                   onMouseUp={handleCanvasMouseUp}
@@ -1708,14 +2121,14 @@ export function LocationStudioModal({
                     dragRef.current.active = false;
                   }}
                   onWheel={handleCanvasWheel}
-                  className={`w-full h-full block ${
+                  className={`w-full h-full block object-contain ${
                     interactionMode === "pan" ? "cursor-grab active:cursor-grabbing" : "cursor-crosshair"
                   }`}
                 />
                 {interactionMode !== "pan" && (
-                  <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#090d16]/90 border border-[#38bdf8]/60 text-[11px] font-medium text-[#e0f2fe]">
+                  <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-[#090d16]/90 border border-[#38bdf8]/60 text-[11px] font-medium text-[#e0f2fe] whitespace-nowrap">
                     {interactionMode === "pin"
-                      ? "Click on the map to place a location pin"
+                      ? `Click map to pin Stop #${scene.pins.length + 1}`
                       : interactionMode === "route"
                       ? "Click on the map to add route waypoints"
                       : "Click around an area to draw its glowing boundary"}
@@ -1724,30 +2137,32 @@ export function LocationStudioModal({
               </div>
             </div>
 
-            {/* Bottom Animation Transport Bar */}
+            {/* Bottom Animation Transport & Sound Bar */}
             <div className="h-14 shrink-0 bg-[#111520] border-t border-[#22283a] px-4 flex items-center gap-3">
               <button
-                onClick={() => {
-                  setProgress(0);
-                  setIsPlaying(true);
-                }}
+                onClick={replayAnimation}
                 className="p-2 rounded-lg bg-[#1a2030] hover:bg-[#252d42] text-[#cbd5e1] cursor-pointer"
-                title="Replay animation"
+                title="Replay animation with chimes"
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
               <button
                 onClick={() => {
-                  if (progress >= 0.99 && !isPlaying) setProgress(0);
+                  getPreviewAudioContext();
+                  if (progress >= 0.99 && !isPlaying) {
+                    triggeredStopsRef.current.clear();
+                    prevProgressRef.current = 0;
+                    setProgress(0);
+                  }
                   setIsPlaying((p) => !p);
                 }}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#5ecbfa] text-[#08101c] text-xs font-bold cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#5ecbfa] text-[#08101c] text-xs font-bold cursor-pointer shrink-0"
               >
                 {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 <span>{isPlaying ? "Pause" : "Animate"}</span>
               </button>
 
-              <span className="text-[11px] font-mono text-[#94a3b8] w-12 text-right">
+              <span className="text-[11px] font-mono text-[#94a3b8] w-11 text-right shrink-0">
                 {(progress * scene.durationSec).toFixed(1)}s
               </span>
               <input
@@ -1758,13 +2173,48 @@ export function LocationStudioModal({
                 value={progress}
                 onChange={(e) => {
                   setIsPlaying(false);
-                  setProgress(Number(e.target.value));
+                  const val = Number(e.target.value);
+                  prevProgressRef.current = val;
+                  setProgress(val);
                 }}
-                className="flex-1 accent-[#38bdf8] cursor-pointer"
+                className="flex-1 accent-[#38bdf8] cursor-pointer min-w-[80px]"
               />
-              <span className="text-[11px] font-mono text-[#64748b] w-10">
+              <span className="text-[11px] font-mono text-[#64748b] w-8 shrink-0">
                 {scene.durationSec.toFixed(0)}s
               </span>
+
+              {/* Quick Chime Sound Toggle */}
+              <button
+                onClick={() => {
+                  const nextOn = !soundCfg.enabled || soundCfg.style === "off";
+                  const nextStyle: ChimeStyle = nextOn ? (soundCfg.style === "off" ? "bell" : soundCfg.style) : soundCfg.style;
+                  setScene((prev) => ({
+                    ...prev,
+                    sound: { enabled: nextOn, style: nextStyle, volume: soundCfg.volume },
+                  }));
+                  if (nextOn) {
+                    const ctx = getPreviewAudioContext();
+                    if (ctx) playArrivalChime(ctx, ctx.destination, nextStyle, soundCfg.volume, 0);
+                  }
+                }}
+                title={soundCfg.enabled && soundCfg.style !== "off" ? "Arrival chime ON (click to mute)" : "Arrival chime MUTED (click to enable)"}
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer shrink-0 ${
+                  soundCfg.enabled && soundCfg.style !== "off"
+                    ? "bg-[#122638] border-[#28567d] text-[#7dd3fc]"
+                    : "bg-[#1a2030] border-[#2b344a] text-[#64748b]"
+                }`}
+              >
+                {soundCfg.enabled && soundCfg.style !== "off" ? (
+                  <Volume2 className="w-3.5 h-3.5" />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {soundCfg.enabled && soundCfg.style !== "off"
+                    ? CHIME_STYLES.find((c) => c.id === soundCfg.style)?.label ?? "Chime"
+                    : "Muted"}
+                </span>
+              </button>
 
               <button
                 onClick={() =>
@@ -1777,7 +2227,7 @@ export function LocationStudioModal({
                     },
                   }))
                 }
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer shrink-0 ${
                   scene.camera3D.enabled
                     ? "bg-[#a855f7]/25 border-[#a855f7] text-[#e9d5ff]"
                     : "bg-[#1a2030] border-[#2b344a] text-[#94a3b8]"

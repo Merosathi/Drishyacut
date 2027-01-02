@@ -6,6 +6,7 @@ import {
   MapStyleId,
   RegionPolygon,
 } from "../types/locationStudio";
+import { computeStopArrivalFractions } from "../utils/mapChimeAudio";
 
 const TILE_SIZE = 256;
 
@@ -748,6 +749,8 @@ function drawPin(
   progress: number,
   isCalloutTemplate: boolean,
   isMultiTemplate: boolean,
+  arrivalFraction: number,
+  showStopNumber: boolean,
   onLoaded?: () => void
 ) {
   const pt = projectLatLng(pin.lat, pin.lng, cam, width, height);
@@ -764,6 +767,24 @@ function drawPin(
       ? Math.max(0, (1 - localP) * 52 - Math.sin(localP * Math.PI * 2.2) * 8 * (1 - localP))
       : 0;
   const pulsePhase = (progress * 3.2 + idx * 0.37) % 1;
+
+  // Soft arrival shockwave flash synced to the exact chime moment
+  const arrivalDelta = progress - arrivalFraction;
+  if (arrivalDelta >= 0 && arrivalDelta <= 0.2) {
+    const ap = arrivalDelta / 0.2;
+    const ar = 16 + ap * 76;
+    const ry = ar * (cam.tiltDeg > 1 ? Math.max(0.32, Math.cos((cam.tiltDeg * Math.PI) / 180)) : 1);
+    ctx.save();
+    ctx.strokeStyle = "#ffffff";
+    ctx.shadowColor = pin.color;
+    ctx.shadowBlur = 16;
+    ctx.globalAlpha = (1 - ap) * 0.9;
+    ctx.lineWidth = 3.5 * (1 - ap * 0.5);
+    ctx.beginPath();
+    ctx.ellipse(pt.x, pt.y, ar, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.save();
   ctx.globalAlpha = Math.min(1, localP * 1.6);
@@ -825,9 +846,14 @@ function drawPin(
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Inner glyph
+    // Inner glyph (stop number when sequential multi-stop route is active)
     ctx.fillStyle = "#ffffff";
-    if (pin.style === "alert") {
+    if (showStopNumber) {
+      ctx.font = "bold 12.5px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(idx + 1), 0, -29.5);
+    } else if (pin.style === "alert") {
       ctx.font = "bold 14px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -1310,8 +1336,24 @@ export function renderLocationScene(
   // Location pins & callouts
   const isCallout = scene.templateId === "location-callout";
   const isMulti = scene.templateId === "multi-location-tracking";
+  const arrivalFractions = computeStopArrivalFractions(scene);
+  const showStopNumbers = scene.pins.length >= 2 && (scene.routes.length > 0 || isMulti);
   scene.pins.forEach((pin, idx) => {
-    drawPin(ctx, pin, idx, scene.pins.length, cam, width, height, progress, isCallout, isMulti, onAssetLoaded);
+    drawPin(
+      ctx,
+      pin,
+      idx,
+      scene.pins.length,
+      cam,
+      width,
+      height,
+      progress,
+      isCallout,
+      isMulti,
+      arrivalFractions[idx] ?? 0.25,
+      showStopNumbers,
+      onAssetLoaded
+    );
   });
 
   // Broadcast HUD & Lower Third
