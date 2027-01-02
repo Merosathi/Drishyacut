@@ -8,6 +8,7 @@ import {
   handleStreamDownloadedFile,
 } from "./server/mediaDownloader";
 import {
+  handleGeocodeBoundary,
   handleGeocodeReverse,
   handleGeocodeSearch,
 } from "./server/geocodeProxy";
@@ -146,6 +147,7 @@ async function startServer() {
   // Location Studio geocoding proxy (OpenStreetMap Nominatim)
   app.get("/api/geocode/search", handleGeocodeSearch);
   app.get("/api/geocode/reverse", handleGeocodeReverse);
+  app.get("/api/geocode/boundary", handleGeocodeBoundary);
 
   // Nepali audio-to-text transcription endpoint
   app.post("/api/transcribe", async (req: Request, res: Response) => {

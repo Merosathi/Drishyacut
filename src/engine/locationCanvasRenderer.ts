@@ -175,14 +175,20 @@ export function computeCameraState(scene: LocationStudioScene, progress: number)
     scene.templateId === "highlighted-region" ||
     scene.templateId === "district-boundary" ||
     scene.templateId === "location-callout" ||
-    scene.templateId === "multi-location-tracking"
+    scene.templateId === "multi-location-tracking" ||
+    scene.templateId === "country-highlight" ||
+    scene.templateId === "satellite-zone-zoom" ||
+    scene.templateId === "continent-glow" ||
+    scene.templateId === "multi-country-compare" ||
+    scene.templateId === "flag-arc-travel"
   ) {
-    zoom = scene.startZoom + (scene.zoom - scene.startZoom) * easeProgress(Math.min(1, p / 0.45), scene.easing);
+    const zoomDur = scene.templateId === "satellite-zone-zoom" ? 0.62 : 0.48;
+    zoom = scene.startZoom + (scene.zoom - scene.startZoom) * easeProgress(Math.min(1, p / zoomDur), scene.easing);
     if (scene.camera3D.enabled) {
       tiltDeg = scene.camera3D.tiltDeg * (0.65 + 0.35 * e);
       bearingDeg = scene.camera3D.bearingDeg + Math.sin(p * Math.PI) * 5;
     }
-  } else if (scene.templateId === "route-animation" || scene.templateId === "route-tracing") {
+  } else if (scene.templateId === "route-animation" || scene.templateId === "route-tracing" || scene.templateId === "street-map-animation") {
     zoom = scene.startZoom + (scene.zoom - scene.startZoom) * easeProgress(Math.min(1, p / 0.38), scene.easing);
   }
 
@@ -515,44 +521,119 @@ function drawRegion(
   height: number,
   progress: number,
   isBoundaryTemplate: boolean,
-  isSpotlightTemplate: boolean
+  isSpotlightTemplate: boolean,
+  onLoaded?: () => void
 ) {
   if (region.points.length < 2) return;
-  const proj = region.points.map((pt) => projectLatLng(pt.lat, pt.lng, cam, width, height));
-  const reveal = Math.max(0, Math.min(1, progress / 0.72));
+
+  const rStart = region.revealStart ?? 0;
+  const localP = Math.max(0, Math.min(1, (progress - rStart) / Math.max(0.2, 0.55 - rStart * 0.25)));
+  if (localP <= 0.005) return;
+
+  const allRingsGeo = [region.points, ...(region.extraRings ?? [])];
+  const allRingsProj = allRingsGeo
+    .filter((r) => r.length >= 2)
+    .map((r) => r.map((pt) => projectLatLng(pt.lat, pt.lng, cam, width, height)));
+  if (allRingsProj.length === 0) return;
+
+  const mainProj = allRingsProj[0];
+  const reveal = Math.max(0, Math.min(1, localP / 0.85));
+
+  // Bounding box of projected rings for flag texture masking & label placement
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const ring of allRingsProj) {
+    for (const pt of ring) {
+      if (pt.x < minX) minX = pt.x;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+  }
+  const boxW = Math.max(12, maxX - minX);
+  const boxH = Math.max(12, maxY - minY);
+
+  const buildAllRingsPath = () => {
+    ctx.beginPath();
+    for (const ring of allRingsProj) {
+      if (ring.length < 3) continue;
+      ctx.moveTo(ring[0].x, ring[0].y);
+      for (let i = 1; i < ring.length; i += 1) {
+        ctx.lineTo(ring[i].x, ring[i].y);
+      }
+      ctx.closePath();
+    }
+  };
 
   // Optional outer spotlight dim for Highlighted Region Map
-  if (isSpotlightTemplate && region.points.length >= 3) {
+  if (isSpotlightTemplate && mainProj.length >= 3) {
     ctx.save();
     ctx.fillStyle = `rgba(3, 6, 12, ${0.58 * Math.min(1, reveal * 1.4)})`;
     ctx.beginPath();
     ctx.rect(0, 0, width, height);
-    ctx.moveTo(proj[0].x, proj[0].y);
-    for (let i = 1; i < proj.length; i += 1) {
-      ctx.lineTo(proj[i].x, proj[i].y);
+    for (const ring of allRingsProj) {
+      if (ring.length < 3) continue;
+      ctx.moveTo(ring[0].x, ring[0].y);
+      for (let i = 1; i < ring.length; i += 1) ctx.lineTo(ring[i].x, ring[i].y);
+      ctx.closePath();
     }
-    ctx.closePath();
     ctx.fill("evenodd");
     ctx.restore();
   }
 
-  // Soft interior fill
-  if (region.points.length >= 3) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(proj[0].x, proj[0].y);
-    for (let i = 1; i < proj.length; i += 1) {
-      ctx.lineTo(proj[i].x, proj[i].y);
+  // Dramatic interior fill OR Real Flag Image masked inside the country silhouette!
+  if (mainProj.length >= 3) {
+    const fillAlpha = Math.min(1, reveal * 1.6);
+    if (region.useFlagMask && region.flagUrl) {
+      const flagImg = getOrLoadImage(region.flagUrl, onLoaded);
+      ctx.save();
+      buildAllRingsPath();
+      ctx.clip();
+      ctx.globalAlpha = Math.min(0.95, (region.fillOpacity + 0.35) * fillAlpha);
+      if (flagImg) {
+        // Cover-fit flag cleanly inside country bounding box
+        const imgAspect = flagImg.width / Math.max(1, flagImg.height);
+        const boxAspect = boxW / Math.max(1, boxH);
+        let dw = boxW, dh = boxH;
+        if (imgAspect > boxAspect) {
+          dh = boxH;
+          dw = boxH * imgAspect;
+        } else {
+          dw = boxW;
+          dh = boxW / imgAspect;
+        }
+        ctx.drawImage(flagImg, minX + (boxW - dw) / 2, minY + (boxH - dh) / 2, dw, dh);
+      } else {
+        ctx.fillStyle = region.color;
+        ctx.fillRect(minX, minY, boxW, boxH);
+      }
+      ctx.restore();
+    } else {
+      ctx.save();
+      buildAllRingsPath();
+      ctx.globalAlpha = region.fillOpacity * fillAlpha;
+      ctx.fillStyle = region.color;
+      ctx.fill();
+      // Subtle documentary inner luminance gradient
+      const rad = ctx.createRadialGradient(
+        (minX + maxX) / 2,
+        (minY + maxY) / 2,
+        Math.min(boxW, boxH) * 0.08,
+        (minX + maxX) / 2,
+        (minY + maxY) / 2,
+        Math.max(boxW, boxH) * 0.65
+      );
+      rad.addColorStop(0, "rgba(255,255,255,0.22)");
+      rad.addColorStop(1, "rgba(0,0,0,0.25)");
+      ctx.globalAlpha = 0.55 * fillAlpha;
+      ctx.fillStyle = rad;
+      ctx.fill();
+      ctx.restore();
     }
-    ctx.closePath();
-    ctx.globalAlpha = region.fillOpacity * Math.min(1, reveal * 1.5);
-    ctx.fillStyle = region.color;
-    ctx.fill();
-    ctx.restore();
   }
 
-  // Progressive animated glowing perimeter trace
-  const closedPts = region.points.length >= 3 ? [...proj, proj[0]] : proj;
+  // Progressive animated glowing perimeter trace on primary ring + instant stroke on islands
+  const borderCol = region.borderColor || (isBoundaryTemplate ? "#a7f3d0" : region.color);
+  const closedPts = mainProj.length >= 3 ? [...mainProj, mainProj[0]] : mainProj;
   let totalLen = 0;
   const segLens: number[] = [];
   for (let i = 0; i < closedPts.length - 1; i += 1) {
@@ -560,9 +641,9 @@ function drawRegion(
     segLens.push(l);
     totalLen += l;
   }
-  const targetLen = isBoundaryTemplate ? totalLen * reveal : totalLen * Math.min(1, reveal * 1.25);
+  const targetLen = isBoundaryTemplate ? totalLen * reveal : totalLen * Math.min(1, reveal * 1.35);
 
-  const tracePath = () => {
+  const traceMainPath = () => {
     ctx.beginPath();
     ctx.moveTo(closedPts[0].x, closedPts[0].y);
     let acc = 0;
@@ -586,35 +667,85 @@ function drawRegion(
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   if (region.glow) {
-    ctx.strokeStyle = region.color;
-    ctx.globalAlpha = 0.35;
-    ctx.lineWidth = 10;
-    tracePath();
+    ctx.strokeStyle = borderCol;
+    ctx.shadowColor = borderCol;
+    ctx.shadowBlur = 18;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 7;
+    traceMainPath();
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
-    ctx.globalAlpha = 0.65;
-    ctx.lineWidth = 5;
-    tracePath();
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 3.8;
+    traceMainPath();
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = isBoundaryTemplate ? "#a7f3d0" : region.color;
-  ctx.lineWidth = 2.6;
-  const head = tracePath();
+  ctx.strokeStyle = borderCol;
+  ctx.lineWidth = 2.4;
+  const head = traceMainPath();
   ctx.stroke();
+
+  // Stroke secondary island rings softly once main ring is mostly revealed
+  if (allRingsProj.length > 1 && reveal > 0.45) {
+    ctx.globalAlpha = Math.min(1, (reveal - 0.45) / 0.55);
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 1.8;
+    for (let r = 1; r < allRingsProj.length; r += 1) {
+      const ring = allRingsProj[r];
+      if (ring.length < 3) continue;
+      ctx.beginPath();
+      ctx.moveTo(ring[0].x, ring[0].y);
+      for (let i = 1; i < ring.length; i += 1) ctx.lineTo(ring[i].x, ring[i].y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+  }
 
   // Leading spark dot during perimeter trace
   if (targetLen < totalLen - 2 && totalLen > 10) {
-    const g = ctx.createRadialGradient(head.hx, head.hy, 1, head.hx, head.hy, 18);
+    const g = ctx.createRadialGradient(head.hx, head.hy, 1, head.hx, head.hy, 16);
     g.addColorStop(0, "#ffffff");
-    g.addColorStop(0.35, region.color);
+    g.addColorStop(0.35, borderCol);
     g.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(head.hx, head.hy, 18, 0, Math.PI * 2);
+    ctx.arc(head.hx, head.hy, 16, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
+
+  // Bold documentary label centered inside the polygon (supports optional angle tilt!)
+  if (region.showLabel && region.name && reveal > 0.25 && boxW > 42 && boxH > 26) {
+    const labelAlpha = Math.min(1, (reveal - 0.25) / 0.45);
+    const labelText = region.name.toUpperCase();
+    const fontSize = Math.max(13, Math.min(44, Math.min(boxW / Math.max(4.2, labelText.length * 0.72), boxH * 0.34)));
+    // Centroid of primary ring for balanced visual placement
+    let cx = 0, cy = 0;
+    for (const pt of mainProj) {
+      cx += pt.x;
+      cy += pt.y;
+    }
+    cx /= Math.max(1, mainProj.length);
+    cy /= Math.max(1, mainProj.length);
+
+    ctx.save();
+    ctx.globalAlpha = labelAlpha;
+    ctx.translate(cx, cy);
+    if (region.labelAngleDeg) {
+      ctx.rotate((region.labelAngleDeg * Math.PI) / 180);
+    }
+    ctx.font = `900 ${Math.round(fontSize)}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = "rgba(0, 0, 0, 0.85)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(labelText, 0, 0);
+    ctx.restore();
+  }
 }
 
 function drawRoute(
@@ -1226,8 +1357,15 @@ export function renderLocationScene(
     );
   }
 
-  // Draw base map (tilted 3D or flat)
-  drawProjectedPlane(ctx, flatBuffer, cam, width, height);
+  // Draw base map (tilted 3D or flat) with optional high-contrast monochrome grayscale filter
+  if (scene.grayscaleMap) {
+    ctx.save();
+    ctx.filter = "grayscale(100%) contrast(1.22) brightness(0.92)";
+    drawProjectedPlane(ctx, flatBuffer, cam, width, height);
+    ctx.restore();
+  } else {
+    drawProjectedPlane(ctx, flatBuffer, cam, width, height);
+  }
 
   // Before & After Split Wipe Comparison
   if (scene.templateId === "before-after-map") {
@@ -1325,11 +1463,11 @@ export function renderLocationScene(
   ctx.fillStyle = vig;
   ctx.fillRect(0, 0, width, height);
 
-  // Highlighted regions & District Boundaries
+  // Highlighted regions, Country Flags & District Boundaries
   const isBoundary = scene.templateId === "district-boundary";
   const isSpotlight = scene.templateId === "highlighted-region";
   for (const reg of scene.regions) {
-    drawRegion(ctx, reg, cam, width, height, progress, isBoundary, isSpotlight);
+    drawRegion(ctx, reg, cam, width, height, progress, isBoundary, isSpotlight, onAssetLoaded);
   }
 
   // Animated routes

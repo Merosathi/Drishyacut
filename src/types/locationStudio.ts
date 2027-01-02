@@ -9,7 +9,13 @@ export type LocationTemplateId =
   | "multi-location-tracking"
   | "before-after-map"
   | "location-callout"
-  | "district-boundary";
+  | "district-boundary"
+  | "country-highlight"
+  | "street-map-animation"
+  | "flag-arc-travel"
+  | "continent-glow"
+  | "multi-country-compare"
+  | "satellite-zone-zoom";
 
 export type MapStyleId = "dark" | "satellite" | "street" | "topo" | "custom";
 
@@ -54,6 +60,17 @@ export interface RegionPolygon {
   fillOpacity: number;
   glow: boolean;
   points: GeoCoord[];
+  /** Additional landmass/island outer rings for countries (from GeoJSON MultiPolygon) */
+  extraRings?: GeoCoord[][];
+  /** Optional ISO-2 country code and CORS-safe flag texture URL masked inside polygon */
+  countryCode?: string;
+  flagUrl?: string;
+  useFlagMask?: boolean;
+  borderColor?: string;
+  showLabel?: boolean;
+  labelAngleDeg?: number;
+  /** Staggered reveal start [0..0.85] for multi-country / continent sequences */
+  revealStart?: number;
 }
 
 export interface LocationTextConfig {
@@ -130,6 +147,7 @@ export interface LocationStudioScene {
   camera3D: Camera3DConfig;
   sound?: ArrivalSoundConfig;
   autoConnectPins?: boolean;
+  grayscaleMap?: boolean;
   wipeSplit: number; // 0 to 1 manual/base split for Before & After
   autoWipeAnimate: boolean;
 }
@@ -137,7 +155,7 @@ export interface LocationStudioScene {
 export interface LocationTemplateMeta {
   id: LocationTemplateId;
   name: string;
-  category: "Camera" | "Markers" | "Routes" | "Broadcast" | "Comparison" | "Boundaries";
+  category: "Camera" | "Markers" | "Routes" | "Broadcast" | "Comparison" | "Boundaries" | "Documentary";
   shortDesc: string;
   accent: string;
   badge?: string;

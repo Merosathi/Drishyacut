@@ -7,6 +7,8 @@ import {
   Compass,
   Download,
   Film,
+  Flag,
+  Globe,
   ImagePlus,
   Layers,
   Loader2,
@@ -35,6 +37,7 @@ import {
   ChimeStyle,
   EXPORT_SIZE_PRESETS,
   ExportSizePresetId,
+  GeoCoord,
   ImportedMapAsset,
   InteractionMode,
   LocationPin,
@@ -42,7 +45,7 @@ import {
   LocationTemplateId,
   LocationTemplateMeta,
   MapStyleId,
-  PinIconStyle,
+  RegionPolygon,
 } from "../types/locationStudio";
 import { LOCATION_TEMPLATES } from "../data/locationTemplates";
 import {
@@ -69,6 +72,17 @@ interface GeocodeSearchItem {
   district: string;
   country: string;
   type: string;
+}
+
+interface BoundaryApiResult {
+  id: string;
+  name: string;
+  displayName: string;
+  countryCode: string;
+  flagUrl: string | null;
+  center: GeoCoord;
+  boundingBox: [number, number, number, number]; // [south, north, west, east]
+  rings: GeoCoord[][];
 }
 
 type StudioTab = "templates" | "search" | "route" | "map" | "text" | "3d";
@@ -181,6 +195,60 @@ function TemplateThumb({ meta }: { meta: LocationTemplateMeta }) {
           <rect x="75" y="28" width="16" height="2.5" rx="1" fill="#94a3b8" />
         </>
       )}
+      {meta.id === "country-highlight" && (
+        <>
+          <polygon
+            points="36,24 62,18 86,28 80,50 52,54 32,42"
+            fill="#dc2626"
+            fillOpacity="0.68"
+            stroke="#ffffff"
+            strokeWidth="2.4"
+          />
+          <text x="58" y="40" textAnchor="middle" fill="#ffffff" fontSize="9" fontWeight="900" letterSpacing="1">
+            NEPAL
+          </text>
+        </>
+      )}
+      {meta.id === "street-map-animation" && (
+        <>
+          <rect width="120" height="72" fill="#27272a" />
+          <path d="M0 24 H120 M0 48 H120 M36 0 V72 M84 0 V72" stroke="#52525b" strokeWidth="1.5" />
+          <rect x="82" y="10" width="24" height="18" fill="#facc15" fillOpacity="0.5" stroke="#fef08a" strokeWidth="1.6" />
+          <rect x="14" y="46" width="22" height="16" fill="#ef4444" fillOpacity="0.55" stroke="#fca5a5" strokeWidth="1.6" />
+          <polyline points="94,28 94,40 58,40 58,54 36,54" fill="none" stroke="#facc15" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+        </>
+      )}
+      {meta.id === "flag-arc-travel" && (
+        <>
+          <polygon points="74,24 94,22 98,42 84,54 74,40" fill="#f97316" stroke="#fff" strokeWidth="1.2" />
+          <polygon points="18,34 38,32 46,48 32,60 18,48" fill="#16a34a" stroke="#fff" strokeWidth="1.2" />
+          <path d="M84 30 Q58 6 28 38" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" />
+          <circle cx="58" cy="18" r="3.4" fill="#ffffff" />
+        </>
+      )}
+      {meta.id === "continent-glow" && (
+        <>
+          <polygon points="18,22 44,20 50,42 32,58 18,44" fill="#15803d" fillOpacity="0.8" stroke="#ffffff" strokeWidth="2" />
+          <polygon points="70,18 100,22 96,48 76,56 66,36" fill="#b91c1c" fillOpacity="0.8" stroke="#ffffff" strokeWidth="2" />
+        </>
+      )}
+      {meta.id === "multi-country-compare" && (
+        <>
+          <polygon points="20,24 44,20 40,48 22,42" fill="#15803d" fillOpacity="0.72" stroke="#fff" strokeWidth="1.5" />
+          <polygon points="44,20 68,26 62,58 46,48" fill="#dc2626" fillOpacity="0.72" stroke="#fff" strokeWidth="1.5" />
+          <polygon points="62,14 102,16 98,44 68,36" fill="#ea580c" fillOpacity="0.72" stroke="#fff" strokeWidth="1.5" />
+        </>
+      )}
+      {meta.id === "satellite-zone-zoom" && (
+        <>
+          <rect width="120" height="72" fill="#1f2937" />
+          <path d="M0 30 Q40 16 120 0 L120 0 L0 0 Z" fill="#1d4ed8" fillOpacity="0.45" />
+          <polygon points="36,48 76,20 88,28 46,58" fill="#d97706" fillOpacity="0.72" stroke="#ffffff" strokeWidth="2.4" />
+          <text x="61" y="42" textAnchor="middle" fill="#fff" fontSize="6.5" fontWeight="900" transform="rotate(-34 61 42)">
+            ZONE
+          </text>
+        </>
+      )}
     </svg>
   );
 }
@@ -239,6 +307,92 @@ function syncRouteWithPins(prev: LocationStudioScene, nextPins: LocationPin[]): 
   ];
 }
 
+function computeRegionCentroid(points: GeoCoord[]): GeoCoord {
+  if (points.length === 0) return { lat: 0, lng: 0 };
+  const sum = points.reduce((acc, p) => ({ lat: acc.lat + p.lat, lng: acc.lng + p.lng }), { lat: 0, lng: 0 });
+  return { lat: sum.lat / points.length, lng: sum.lng / points.length };
+}
+
+function computeZoomForRegions(regions: RegionPolygon[], fallbackZoom = 5): { centerLat: number; centerLng: number; zoom: number } | null {
+  const allPts = regions.flatMap((r) => r.points);
+  if (allPts.length === 0) return null;
+  let minLat = Infinity;
+  let maxLat = -Infinity;
+  let minLng = Infinity;
+  let maxLng = -Infinity;
+  for (const p of allPts) {
+    if (p.lat < minLat) minLat = p.lat;
+    if (p.lat > maxLat) maxLat = p.lat;
+    if (p.lng < minLng) minLng = p.lng;
+    if (p.lng > maxLng) maxLng = p.lng;
+  }
+  const span = Math.max(0.03, maxLat - minLat, (maxLng - minLng) * 0.72);
+  let zoom = fallbackZoom;
+  if (span > 95) zoom = 2.15;
+  else if (span > 65) zoom = 2.65;
+  else if (span > 42) zoom = 3.2;
+  else if (span > 25) zoom = 3.9;
+  else if (span > 14) zoom = 4.8;
+  else if (span > 7.5) zoom = 5.6;
+  else if (span > 3.8) zoom = 6.5;
+  else if (span > 1.8) zoom = 7.4;
+  else if (span > 0.8) zoom = 8.4;
+  else if (span > 0.35) zoom = 9.4;
+  else zoom = 10.4;
+  return {
+    centerLat: (minLat + maxLat) / 2,
+    centerLng: (minLng + maxLng) / 2,
+    zoom,
+  };
+}
+
+async function fetchBoundaryForRegion(
+  query: string,
+  options: {
+    id?: string;
+    name?: string;
+    color: string;
+    borderColor?: string;
+    fillOpacity?: number;
+    glow?: boolean;
+    showLabel?: boolean;
+    labelAngleDeg?: number;
+    useFlagMask?: boolean;
+    revealStart?: number;
+  }
+): Promise<{ region: RegionPolygon; center: GeoCoord; boundingBox: [number, number, number, number] } | null> {
+  try {
+    const res = await fetch(`/api/geocode/boundary?q=${encodeURIComponent(query)}`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { boundary?: BoundaryApiResult };
+    const b = data.boundary;
+    if (!b || !b.rings?.length || !b.rings[0]?.length) return null;
+    const [primary, ...extra] = b.rings;
+    return {
+      center: b.center,
+      boundingBox: b.boundingBox,
+      region: {
+        id: options.id || uid("reg"),
+        name: (options.name || b.name || query).toUpperCase(),
+        color: options.color,
+        borderColor: options.borderColor ?? "#ffffff",
+        fillOpacity: options.fillOpacity ?? 0.62,
+        glow: options.glow ?? true,
+        showLabel: options.showLabel ?? true,
+        labelAngleDeg: options.labelAngleDeg,
+        countryCode: b.countryCode || undefined,
+        flagUrl: b.flagUrl || undefined,
+        useFlagMask: options.useFlagMask ?? false,
+        revealStart: options.revealStart ?? 0,
+        points: primary,
+        extraRings: extra.length > 0 ? extra : undefined,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function LocationStudioModal({
   isOpen,
   onClose,
@@ -266,6 +420,11 @@ export function LocationStudioModal({
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<GeocodeSearchItem[]>([]);
+
+  // Real Country / District Boundary search state
+  const [boundaryQuery, setBoundaryQuery] = useState("");
+  const [loadingBoundary, setLoadingBoundary] = useState(false);
+  const boundaryReqIdRef = useRef(0);
 
   // Export / Render state
   const [rendering, setRendering] = useState(false);
@@ -420,6 +579,291 @@ export function LocationStudioModal({
     setIsPlaying(true);
   }, []);
 
+  const autoLoadBoundariesForTemplate = useCallback(
+    async (id: LocationTemplateId) => {
+      const reqId = ++boundaryReqIdRef.current;
+      const isDocBoundary =
+        id === "country-highlight" ||
+        id === "flag-arc-travel" ||
+        id === "continent-glow" ||
+        id === "multi-country-compare" ||
+        id === "satellite-zone-zoom";
+      if (!isDocBoundary) return;
+
+      setLoadingBoundary(true);
+      try {
+        if (id === "country-highlight") {
+          const res = await fetchBoundaryForRegion("Nepal", {
+            id: "ch-nepal",
+            name: "NEPAL",
+            color: "#dc2626",
+            borderColor: "#ffffff",
+            fillOpacity: 0.62,
+            glow: true,
+            showLabel: true,
+            revealStart: 0.08,
+          });
+          if (!res || reqId !== boundaryReqIdRef.current) return;
+          const framing = computeZoomForRegions([res.region], 6.4);
+          setScene((prev) =>
+            prev.templateId !== id
+              ? prev
+              : {
+                  ...prev,
+                  centerLat: framing?.centerLat ?? res.center.lat,
+                  centerLng: framing?.centerLng ?? res.center.lng,
+                  zoom: framing?.zoom ?? 6.4,
+                  startZoom: Math.max(2.2, (framing?.zoom ?? 6.4) - 1.6),
+                  regions: [res.region],
+                }
+          );
+          replayAnimation();
+        } else if (id === "flag-arc-travel") {
+          const [inRes, brRes] = await Promise.all([
+            fetchBoundaryForRegion("India", {
+              id: "fa-in",
+              name: "INDIA",
+              color: "#f97316",
+              borderColor: "#ffffff",
+              fillOpacity: 0.94,
+              glow: true,
+              showLabel: false,
+              useFlagMask: true,
+              revealStart: 0,
+            }),
+            fetchBoundaryForRegion("Brazil", {
+              id: "fa-br",
+              name: "BRAZIL",
+              color: "#16a34a",
+              borderColor: "#ffffff",
+              fillOpacity: 0.94,
+              glow: true,
+              showLabel: false,
+              useFlagMask: true,
+              revealStart: 0.48,
+            }),
+          ]);
+          if (reqId !== boundaryReqIdRef.current) return;
+          const loaded = [inRes, brRes].filter(Boolean) as NonNullable<typeof inRes>[];
+          if (loaded.length === 0) return;
+          setScene((prev) => {
+            if (prev.templateId !== id) return prev;
+            const nextRegions = loaded.map((l) => l.region);
+            const nextRoutes =
+              loaded.length >= 2
+                ? [
+                    {
+                      id: "flag-arc-1",
+                      name: "Global Connection",
+                      color: "#ffffff",
+                      width: 4,
+                      curved: true,
+                      dashed: false,
+                      showMarker: true,
+                      points: [loaded[0].center, loaded[1].center],
+                    },
+                  ]
+                : prev.routes;
+            return {
+              ...prev,
+              centerLat: 6.5,
+              centerLng: 13.0,
+              zoom: 2.35,
+              startZoom: 2.85,
+              regions: nextRegions,
+              routes: nextRoutes,
+            };
+          });
+          replayAnimation();
+        } else if (id === "continent-glow") {
+          const [brRes, zaRes] = await Promise.all([
+            fetchBoundaryForRegion("Brazil", {
+              id: "cg-1",
+              name: "BRAZIL",
+              color: "#15803d",
+              borderColor: "#ffffff",
+              fillOpacity: 0.68,
+              glow: true,
+              showLabel: true,
+              revealStart: 0.05,
+            }),
+            fetchBoundaryForRegion("South Africa", {
+              id: "cg-2",
+              name: "SOUTH AFRICA",
+              color: "#b91c1c",
+              borderColor: "#ffffff",
+              fillOpacity: 0.68,
+              glow: true,
+              showLabel: true,
+              revealStart: 0.44,
+            }),
+          ]);
+          if (reqId !== boundaryReqIdRef.current) return;
+          const loaded = [brRes, zaRes].filter(Boolean) as NonNullable<typeof brRes>[];
+          if (loaded.length === 0) return;
+          setScene((prev) =>
+            prev.templateId !== id
+              ? prev
+              : {
+                  ...prev,
+                  centerLat: -14.0,
+                  centerLng: -16.0,
+                  zoom: 2.35,
+                  startZoom: 2.0,
+                  regions: loaded.map((l) => l.region),
+                }
+          );
+          replayAnimation();
+        } else if (id === "multi-country-compare") {
+          const [inRes, pkRes, cnRes] = await Promise.all([
+            fetchBoundaryForRegion("India", {
+              id: "mc-in",
+              name: "INDIA",
+              color: "#dc2626",
+              borderColor: "#ffffff",
+              fillOpacity: 0.6,
+              glow: true,
+              showLabel: true,
+              revealStart: 0.04,
+            }),
+            fetchBoundaryForRegion("Pakistan", {
+              id: "mc-pk",
+              name: "PAKISTAN",
+              color: "#15803d",
+              borderColor: "#ffffff",
+              fillOpacity: 0.62,
+              glow: true,
+              showLabel: true,
+              labelAngleDeg: -48,
+              revealStart: 0.28,
+            }),
+            fetchBoundaryForRegion("China", {
+              id: "mc-cn",
+              name: "CHINA",
+              color: "#ea580c",
+              borderColor: "#ffffff",
+              fillOpacity: 0.58,
+              glow: true,
+              showLabel: true,
+              revealStart: 0.52,
+            }),
+          ]);
+          if (reqId !== boundaryReqIdRef.current) return;
+          const loaded = [inRes, pkRes, cnRes].filter(Boolean) as NonNullable<typeof inRes>[];
+          if (loaded.length === 0) return;
+          setScene((prev) =>
+            prev.templateId !== id
+              ? prev
+              : {
+                  ...prev,
+                  centerLat: 28.0,
+                  centerLng: 86.0,
+                  zoom: 3.45,
+                  startZoom: 3.0,
+                  regions: loaded.map((l) => l.region),
+                }
+          );
+          replayAnimation();
+        } else if (id === "satellite-zone-zoom") {
+          const gzRes = await fetchBoundaryForRegion("Gaza Strip", {
+            id: "szz-1",
+            name: "GAZA STRIP",
+            color: "#d97706",
+            borderColor: "#ffffff",
+            fillOpacity: 0.56,
+            glow: true,
+            showLabel: true,
+            labelAngleDeg: -34,
+            revealStart: 0.42,
+          });
+          if (!gzRes || reqId !== boundaryReqIdRef.current) return;
+          const framing = computeZoomForRegions([gzRes.region], 10.2);
+          setScene((prev) =>
+            prev.templateId !== id
+              ? prev
+              : {
+                  ...prev,
+                  centerLat: framing?.centerLat ?? gzRes.center.lat,
+                  centerLng: framing?.centerLng ?? gzRes.center.lng,
+                  zoom: framing?.zoom ?? 10.2,
+                  startZoom: 4.8,
+                  regions: [gzRes.region],
+                }
+          );
+          replayAnimation();
+        }
+      } finally {
+        if (reqId === boundaryReqIdRef.current) {
+          setLoadingBoundary(false);
+        }
+      }
+    },
+    [replayAnimation]
+  );
+
+  // Add real OSM GeoJSON border + real flag for ANY searched country/province/district
+  const handleAddBoundaryBySearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const q = boundaryQuery.trim();
+    if (q.length < 2 || loadingBoundary) return;
+    setLoadingBoundary(true);
+    try {
+      const idx = scene.regions.length;
+      const color = PIN_COLORS[idx % PIN_COLORS.length];
+      const useFlag = scene.templateId === "flag-arc-travel";
+      const res = await fetchBoundaryForRegion(q, {
+        color,
+        borderColor: "#ffffff",
+        fillOpacity: useFlag ? 0.94 : 0.62,
+        glow: true,
+        showLabel: !useFlag,
+        useFlagMask: useFlag,
+        revealStart: Math.min(0.65, idx * 0.22),
+      });
+      if (!res) {
+        flashStatus(`No exact border polygon found for "${q}". Try a country or district name.`);
+        return;
+      }
+      setScene((prev) => {
+        const nextRegions = [...prev.regions, res.region];
+        const framing = computeZoomForRegions(nextRegions, prev.zoom);
+        const nextRoutes =
+          prev.templateId === "flag-arc-travel" && nextRegions.length >= 2
+            ? [
+                {
+                  id: prev.routes[0]?.id || uid("route"),
+                  name: "Global Connection",
+                  color: "#ffffff",
+                  width: 4,
+                  curved: true,
+                  dashed: false,
+                  showMarker: true,
+                  points: nextRegions.map((r) => computeRegionCentroid(r.points)),
+                },
+              ]
+            : prev.routes;
+        return {
+          ...prev,
+          centerLat: framing?.centerLat ?? res.center.lat,
+          centerLng: framing?.centerLng ?? res.center.lng,
+          zoom: framing?.zoom ?? prev.zoom,
+          startZoom: Math.max(1.8, (framing?.zoom ?? prev.zoom) - 1.4),
+          regions: nextRegions,
+          routes: nextRoutes,
+          text: {
+            ...prev.text,
+            placeName: res.region.name,
+          },
+        };
+      });
+      setBoundaryQuery("");
+      replayAnimation();
+      flashStatus(`Highlighted real border: ${res.region.name}`);
+    } finally {
+      setLoadingBoundary(false);
+    }
+  };
+
   const applyTemplate = (id: LocationTemplateId) => {
     const meta = LOCATION_TEMPLATES.find((t) => t.id === id);
     if (!meta) return;
@@ -433,15 +877,16 @@ export function LocationStudioModal({
         autoConnectPins: prev.autoConnectPins ?? true,
         text: {
           ...next.text,
-          placeName: prev.text.placeName || next.text.placeName,
-          district: prev.text.district || next.text.district,
-          country: prev.text.country || next.text.country,
+          placeName: next.text.placeName || prev.text.placeName,
+          district: next.text.district || prev.text.district,
+          country: next.text.country || prev.text.country,
         },
       };
     });
     setInteractionMode("pan");
     replayAnimation();
     flashStatus(`Loaded "${meta.name}"`);
+    void autoLoadBoundariesForTemplate(id);
   };
 
   // Turn on Browser GPS Location & reverse-geocode current spot
@@ -1323,9 +1768,23 @@ export function LocationStudioModal({
                   </div>
 
                   <div>
-                    <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2] mb-1">
-                      Map Style
-                    </span>
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                        Map Style
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setScene((prev) => ({ ...prev, grayscaleMap: !prev.grayscaleMap }))}
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold border cursor-pointer transition-colors ${
+                          scene.grayscaleMap
+                            ? "bg-[#e2e8f0] border-white text-[#090d16]"
+                            : "bg-[#0c1018] border-[#252e42] text-[#8d98b0] hover:text-white"
+                        }`}
+                        title="High-contrast black & white look for Street Map Animation"
+                      >
+                        B&W Mode
+                      </button>
+                    </div>
                     <div className="grid grid-cols-5 gap-1">
                       {(
                         [
@@ -1357,6 +1816,219 @@ export function LocationStudioModal({
                       ))}
                     </div>
                   </div>
+                </div>
+
+                {/* 1b. Country / Region Border Highlight & Flag Mask Builder */}
+                <div className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2] flex items-center gap-1.5">
+                      <Globe className="w-3.5 h-3.5 text-[#38bdf8]" />
+                      Borders & Flags ({scene.regions.length})
+                    </span>
+                    {scene.regions.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScene((prev) => ({
+                            ...prev,
+                            routes: [
+                              {
+                                id: prev.routes[0]?.id || uid("route"),
+                                name: "Global Connection",
+                                color: "#ffffff",
+                                width: 4,
+                                curved: true,
+                                dashed: false,
+                                showMarker: true,
+                                points: prev.regions.map((r) => computeRegionCentroid(r.points)),
+                              },
+                            ],
+                          }));
+                          replayAnimation();
+                          flashStatus("Connected highlighted borders with curved white arc");
+                        }}
+                        className="text-[9.5px] font-semibold px-1.5 py-0.5 rounded bg-[#1b2c44] hover:bg-[#243b5c] text-[#7dd3fc] cursor-pointer"
+                        title="Draw sweeping white travel arc between highlighted countries"
+                      >
+                        Arc Link
+                      </button>
+                    )}
+                  </div>
+
+                  <form onSubmit={handleAddBoundaryBySearch} className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={boundaryQuery}
+                      onChange={(e) => setBoundaryQuery(e.target.value)}
+                      placeholder="Highlight country/district (e.g. Nepal)"
+                      className="flex-1 min-w-0 bg-[#0b0f18] border border-[#2a334a] focus:border-[#38bdf8] rounded-lg px-2 py-1 text-[11px] text-white outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={loadingBoundary || boundaryQuery.trim().length < 2}
+                      className="px-2 py-1 rounded-lg bg-[#2563eb] hover:bg-[#3b82f6] disabled:opacity-50 text-[10.5px] font-semibold text-white cursor-pointer flex items-center gap-1 shrink-0"
+                    >
+                      {loadingBoundary ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                      Add
+                    </button>
+                  </form>
+
+                  {scene.regions.length > 0 && (
+                    <div className="space-y-1.5 max-h-[210px] overflow-y-auto pr-0.5">
+                      {scene.regions.map((reg, rIdx) => (
+                        <div
+                          key={reg.id}
+                          className="p-2 rounded-lg bg-[#0d111b] border border-[#252f45] space-y-1.5"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: reg.color }}
+                            />
+                            <input
+                              type="text"
+                              value={reg.name}
+                              onChange={(e) =>
+                                setScene((prev) => ({
+                                  ...prev,
+                                  regions: prev.regions.map((item) =>
+                                    item.id === reg.id ? { ...item, name: e.target.value } : item
+                                  ),
+                                }))
+                              }
+                              className="flex-1 min-w-0 bg-transparent text-[11px] font-semibold text-white outline-none border-b border-transparent focus:border-[#38bdf8]"
+                            />
+                            {reg.flagUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScene((prev) => ({
+                                    ...prev,
+                                    regions: prev.regions.map((item) =>
+                                      item.id === reg.id
+                                        ? {
+                                            ...item,
+                                            useFlagMask: !item.useFlagMask,
+                                            showLabel: item.useFlagMask ? true : false,
+                                            fillOpacity: !item.useFlagMask ? 0.94 : 0.62,
+                                          }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                title="Mask real country flag inside this border"
+                                className={`p-1 rounded border cursor-pointer ${
+                                  reg.useFlagMask
+                                    ? "bg-[#1d3557] border-[#38bdf8] text-[#7dd3fc]"
+                                    : "bg-[#161c2a] border-[#28324a] text-[#8d98b0] hover:text-white"
+                                }`}
+                              >
+                                <Flag className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScene((prev) => ({
+                                  ...prev,
+                                  regions: prev.regions.filter((item) => item.id !== reg.id),
+                                }))
+                              }
+                              className="p-1 rounded text-[#7f89a1] hover:text-[#fca5a5] cursor-pointer"
+                              title="Remove border"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1">
+                              {PIN_COLORS.slice(0, 6).map((col) => (
+                                <button
+                                  key={col}
+                                  type="button"
+                                  onClick={() =>
+                                    setScene((prev) => ({
+                                      ...prev,
+                                      regions: prev.regions.map((item) =>
+                                        item.id === reg.id ? { ...item, color: col } : item
+                                      ),
+                                    }))
+                                  }
+                                  className={`w-3.5 h-3.5 rounded-full cursor-pointer ${
+                                    reg.color === col ? "ring-1.5 ring-white" : ""
+                                  }`}
+                                  style={{ backgroundColor: col }}
+                                />
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[9.5px] text-[#94a3b8]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScene((prev) => ({
+                                    ...prev,
+                                    regions: prev.regions.map((item) =>
+                                      item.id === reg.id ? { ...item, showLabel: !(item.showLabel ?? true) } : item
+                                    ),
+                                  }))
+                                }
+                                className={`px-1 py-0.5 rounded border cursor-pointer ${
+                                  (reg.showLabel ?? true)
+                                    ? "border-[#38bdf8]/70 text-[#7dd3fc]"
+                                    : "border-[#28324a] text-[#64748b]"
+                                }`}
+                              >
+                                Text
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setScene((prev) => ({
+                                    ...prev,
+                                    regions: prev.regions.map((item) =>
+                                      item.id === reg.id ? { ...item, glow: !item.glow } : item
+                                    ),
+                                  }))
+                                }
+                                className={`px-1 py-0.5 rounded border cursor-pointer ${
+                                  reg.glow
+                                    ? "border-white/60 text-white"
+                                    : "border-[#28324a] text-[#64748b]"
+                                }`}
+                              >
+                                Glow
+                              </button>
+                            </div>
+                          </div>
+
+                          {(reg.showLabel ?? true) && (
+                            <div className="flex items-center gap-2 text-[9.5px] text-[#8d98b0]">
+                              <span className="w-9 shrink-0">Tilt {Math.round(reg.labelAngleDeg ?? 0)}°</span>
+                              <input
+                                type="range"
+                                min={-65}
+                                max={65}
+                                value={reg.labelAngleDeg ?? 0}
+                                onChange={(e) =>
+                                  setScene((prev) => ({
+                                    ...prev,
+                                    regions: prev.regions.map((item) =>
+                                      item.id === reg.id
+                                        ? { ...item, labelAngleDeg: Number(e.target.value) }
+                                        : item
+                                    ),
+                                  }))
+                                }
+                                className="flex-1 accent-[#38bdf8]"
+                              />
+                              <span className="text-[9px] font-mono text-[#64748b]">#{rIdx + 1}</span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. Turn On GPS Location shortcut */}
