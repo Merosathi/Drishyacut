@@ -148,6 +148,8 @@ export interface LocationStudioScene {
   sound?: ArrivalSoundConfig;
   autoConnectPins?: boolean;
   showDistances?: boolean;
+  pinLabelScale?: number; // 0.7 to 2.2 (default 1.3)
+  distanceLabelScale?: number; // 0.7 to 2.2 (default 1.3)
   grayscaleMap?: boolean;
   wipeSplit: number; // 0 to 1 manual/base split for Before & After
   autoWipeAnimate: boolean;

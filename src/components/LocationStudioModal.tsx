@@ -2194,6 +2194,44 @@ export function LocationStudioModal({
                             ))}
                           </div>
                         )}
+
+                        {/* Live Label & Distance Text Size Sliders */}
+                        <div className="pt-2 border-t border-[#222e47] space-y-1.5">
+                          <div className="flex items-center gap-2 text-[10px]">
+                            <span className="text-[#94a3b8] w-20 shrink-0">Point Text</span>
+                            <input
+                              type="range"
+                              min={0.7}
+                              max={2.2}
+                              step={0.05}
+                              value={scene.pinLabelScale ?? 1.3}
+                              onChange={(e) =>
+                                setScene((prev) => ({ ...prev, pinLabelScale: Number(e.target.value) }))
+                              }
+                              className="flex-1 accent-[#38bdf8]"
+                            />
+                            <span className="font-mono text-[10px] text-white w-8 text-right">
+                              {Math.round((scene.pinLabelScale ?? 1.3) * 100)}%
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2 text-[10px]">
+                            <span className="text-[#94a3b8] w-20 shrink-0">Dist Text</span>
+                            <input
+                              type="range"
+                              min={0.7}
+                              max={2.2}
+                              step={0.05}
+                              value={scene.distanceLabelScale ?? 1.3}
+                              onChange={(e) =>
+                                setScene((prev) => ({ ...prev, distanceLabelScale: Number(e.target.value) }))
+                              }
+                              className="flex-1 accent-[#f59e0b]"
+                            />
+                            <span className="font-mono text-[10px] text-white w-8 text-right">
+                              {Math.round((scene.distanceLabelScale ?? 1.3) * 100)}%
+                            </span>
+                          </div>
+                        </div>
                       </div>
                     );
                   })()}
@@ -2735,6 +2773,47 @@ export function LocationStudioModal({
                     />
                     Show
                   </label>
+                </div>
+
+                {/* Quick Map Label Sizing */}
+                <div className="p-2.5 rounded-xl bg-[#161b27] border border-[#262f44] space-y-2">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-[#8e98b2]">
+                    Map Label Sizes
+                  </div>
+                  <div className="flex items-center gap-2 text-[10.5px]">
+                    <span className="text-[#cbd5e1] w-20 shrink-0">Point Name</span>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={2.2}
+                      step={0.05}
+                      value={scene.pinLabelScale ?? 1.3}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, pinLabelScale: Number(e.target.value) }))
+                      }
+                      className="flex-1 accent-[#38bdf8]"
+                    />
+                    <span className="font-mono text-white w-9 text-right">
+                      {Math.round((scene.pinLabelScale ?? 1.3) * 100)}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10.5px]">
+                    <span className="text-[#cbd5e1] w-20 shrink-0">Distance</span>
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={2.2}
+                      step={0.05}
+                      value={scene.distanceLabelScale ?? 1.3}
+                      onChange={(e) =>
+                        setScene((prev) => ({ ...prev, distanceLabelScale: Number(e.target.value) }))
+                      }
+                      className="flex-1 accent-[#f59e0b]"
+                    />
+                    <span className="font-mono text-white w-9 text-right">
+                      {Math.round((scene.distanceLabelScale ?? 1.3) * 100)}%
+                    </span>
+                  </div>
                 </div>
 
                 <div>

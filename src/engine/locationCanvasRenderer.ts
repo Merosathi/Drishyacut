@@ -868,23 +868,28 @@ function drawDistanceTag(
   y: number,
   label: string,
   accentColor: string,
-  alpha = 1
+  alpha = 1,
+  scale = 1.3
 ) {
   if (alpha <= 0.02) return;
+  const s = Math.max(0.7, Math.min(2.2, scale));
+  const fontSize = Math.round(11.5 * s);
+  const padX = Math.round(14 * s);
+  const bh = Math.round(22 * s);
+
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+  ctx.font = `800 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   const tw = ctx.measureText(label).width;
-  const bw = tw + 14;
-  const bh = 21;
+  const bw = tw + padX;
   const bx = x - bw / 2;
   const by = y - bh / 2;
 
-  ctx.fillStyle = "rgba(8, 12, 22, 0.90)";
-  drawRoundedRect(ctx, bx, by, bw, bh, 5);
+  ctx.fillStyle = "rgba(8, 12, 22, 0.92)";
+  drawRoundedRect(ctx, bx, by, bw, bh, Math.round(5.5 * s));
   ctx.fill();
   ctx.strokeStyle = accentColor;
-  ctx.lineWidth = 1.25;
+  ctx.lineWidth = Math.max(1.2, 1.3 * s);
   ctx.stroke();
 
   ctx.fillStyle = "#f8fafc";
@@ -903,9 +908,11 @@ function drawLegDistanceLabels(
   width: number,
   height: number,
   progress: number,
-  drawConnectLine: boolean
+  drawConnectLine: boolean,
+  distanceScale = 1.3
 ) {
   if (points.length < 2) return;
+  const s = Math.max(0.7, Math.min(2.2, distanceScale));
   const nSeg = points.length - 1;
   // Stagger badges cleanly along route animation
   const drawP = Math.max(0, Math.min(1, progress / 0.86));
@@ -945,20 +952,22 @@ function drawLegDistanceLabels(
 
     // Slight nudge upward if two badges are very close
     let lx = midPt.x;
-    let ly = midPt.y - 12;
+    let ly = midPt.y - Math.round(14 * s);
     for (const r of usedRects) {
-      if (Math.abs(lx - r.x) < 62 && Math.abs(ly - r.y) < 22) {
-        ly = r.y - 24;
+      if (Math.abs(lx - r.x) < 62 * s && Math.abs(ly - r.y) < 22 * s) {
+        ly = r.y - Math.round(25 * s);
       }
     }
-    lx = Math.max(46, Math.min(width - 46, lx));
-    ly = Math.max(32, Math.min(height - 32, ly));
+    const edgePadX = Math.round(48 * s);
+    const edgePadY = Math.round(28 * s);
+    lx = Math.max(edgePadX, Math.min(width - edgePadX, lx));
+    ly = Math.max(edgePadY, Math.min(height - edgePadY, ly));
     usedRects.push({ x: lx, y: ly });
 
     const meters = haversineMeters(a, b);
     const label = formatDistance(meters);
     const fadeIn = Math.max(0, Math.min(1, (drawP - segMid + 0.18) / 0.2));
-    drawDistanceTag(ctx, lx, ly, label, accentColor, fadeIn);
+    drawDistanceTag(ctx, lx, ly, label, accentColor, fadeIn, s);
   }
 }
 
@@ -993,6 +1002,7 @@ function drawPin(
   isMultiTemplate: boolean,
   arrivalFraction: number,
   showStopNumber: boolean,
+  labelScale = 1.3,
   onLoaded?: () => void
 ) {
   const pt = projectLatLng(pin.lat, pin.lng, cam, width, height);
@@ -1155,14 +1165,20 @@ function drawPin(
   ctx.restore();
 
   // Callout Card with animated leader line (for Location Callout template or pins with photoUrl)
+  const ls = Math.max(0.7, Math.min(2.2, labelScale));
   const useCallout = isCalloutTemplate || Boolean(pin.photoUrl);
   if (useCallout && localP > 0.35) {
     const callP = Math.max(0, Math.min(1, (localP - 0.35) / 0.65));
     const offsetX = pin.calloutOffset?.x ?? (idx % 2 === 0 ? -175 : 155);
     const offsetY = pin.calloutOffset?.y ?? -95;
     const anchorY = pin.style === "pin" || pin.style === "alert" ? headY - 30 : headY;
-    const cardW = pin.photoUrl ? 210 : 178;
-    const cardH = pin.photoUrl ? 116 : 62;
+    const photoH = Math.round(62 * Math.min(1.4, Math.max(0.85, ls * 0.85)));
+    const titlePx = Math.round(12 * ls);
+    const subPx = Math.round(10.5 * ls);
+    ctx.font = `bold ${titlePx}px system-ui, sans-serif`;
+    const estTitleW = ctx.measureText(pin.label.slice(0, 26)).width;
+    const cardW = Math.min(width - 40, Math.max(pin.photoUrl ? 220 : 188, estTitleW + 32));
+    const cardH = pin.photoUrl ? photoH + titlePx + subPx + 32 : titlePx + subPx + 28;
     const targetX = Math.max(16, Math.min(width - cardW - 16, headX + offsetX - cardW / 2));
     const targetY = Math.max(54, Math.min(height - cardH - 96, anchorY + offsetY - cardH / 2));
     const lineEndX = targetX + (headX < targetX + cardW / 2 ? 0 : cardW);
@@ -1194,67 +1210,75 @@ function drawPin(
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      let textY = targetY + 22;
+      let textY = targetY + 12 + titlePx / 2;
       if (pin.photoUrl) {
         const photo = getOrLoadImage(pin.photoUrl, onLoaded);
         ctx.save();
-        drawRoundedRect(ctx, targetX + 6, targetY + 6, cardW - 12, 60, 5);
+        drawRoundedRect(ctx, targetX + 6, targetY + 6, cardW - 12, photoH, 5);
         ctx.clip();
         if (photo) {
-          ctx.drawImage(photo, targetX + 6, targetY + 6, cardW - 12, 60);
+          ctx.drawImage(photo, targetX + 6, targetY + 6, cardW - 12, photoH);
         } else {
           ctx.fillStyle = "#1e293b";
-          ctx.fillRect(targetX + 6, targetY + 6, cardW - 12, 60);
+          ctx.fillRect(targetX + 6, targetY + 6, cardW - 12, photoH);
         }
         ctx.restore();
-        textY = targetY + 84;
+        textY = targetY + photoH + 14 + titlePx / 2;
       }
 
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 12px system-ui, sans-serif";
+      ctx.font = `bold ${titlePx}px system-ui, sans-serif`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(pin.label.slice(0, 26), targetX + 12, textY);
 
       ctx.fillStyle = "#94a3b8";
-      ctx.font = "11px system-ui, sans-serif";
-      ctx.fillText((pin.detail || `${pin.lat.toFixed(3)}, ${pin.lng.toFixed(3)}`).slice(0, 32), targetX + 12, textY + 18);
+      ctx.font = `${subPx}px system-ui, sans-serif`;
+      ctx.fillText((pin.detail || `${pin.lat.toFixed(3)}, ${pin.lng.toFixed(3)}`).slice(0, 32), targetX + 12, textY + Math.round(titlePx * 0.95) + 4);
     }
     ctx.restore();
   } else if (pin.label) {
-    // Crisp broadcast tag beside pin
-    const labelY = pin.style === "pin" || pin.style === "alert" ? headY - 56 : headY - 22;
-    ctx.font = "bold 12px system-ui, sans-serif";
+    // Crisp broadcast tag beside pin (scalable!)
+    const titlePx = Math.round(12 * ls);
+    const detPx = Math.round(9.5 * ls);
+    const padX = Math.round(20 * ls);
+    const accentW = Math.max(3.5, 3.5 * ls);
+    ctx.font = `800 ${titlePx}px system-ui, sans-serif`;
     const textW = ctx.measureText(pin.label).width;
     const detailText = isMultiTemplate && pin.detail ? pin.detail.slice(0, 26) : "";
-    ctx.font = "10px system-ui, sans-serif";
+    ctx.font = `500 ${detPx}px system-ui, sans-serif`;
     const detW = detailText ? ctx.measureText(detailText).width : 0;
-    const boxW = Math.max(textW, detW) + 22;
-    const boxH = detailText ? 36 : 24;
+    const boxW = Math.min(width - 24, Math.max(textW, detW) + padX + accentW);
+    const boxH = detailText ? Math.round(titlePx + detPx + 16 * Math.min(1.3, ls)) : Math.round(titlePx + 12 * Math.min(1.35, ls));
+    const pinTopGap = pin.style === "pin" || pin.style === "alert" ? 42 + boxH / 2 : 18 + boxH / 2;
+    const labelY = headY - pinTopGap;
     const bx = Math.max(12, Math.min(width - boxW - 12, headX - boxW / 2));
-    const by = Math.max(12, labelY - boxH / 2);
+    const by = Math.max(12, Math.min(height - boxH - 12, labelY - boxH / 2));
 
-    ctx.fillStyle = "rgba(9, 13, 21, 0.88)";
-    drawRoundedRect(ctx, bx, by, boxW, boxH, 6);
+    ctx.fillStyle = "rgba(9, 13, 21, 0.90)";
+    drawRoundedRect(ctx, bx, by, boxW, boxH, Math.round(6 * Math.min(1.4, ls)));
     ctx.fill();
     ctx.strokeStyle = pin.color;
-    ctx.lineWidth = 1.2;
+    ctx.lineWidth = Math.max(1.2, 1.3 * Math.min(1.4, ls));
     ctx.stroke();
 
     // Accent bar on left
     ctx.fillStyle = pin.color;
-    drawRoundedRect(ctx, bx + 1, by + 1, 3.5, boxH - 2, 2);
+    drawRoundedRect(ctx, bx + 1, by + 1, accentW, boxH - 2, 2);
     ctx.fill();
 
     ctx.fillStyle = "#f8fafc";
-    ctx.font = "bold 11.5px system-ui, sans-serif";
+    ctx.font = `800 ${titlePx}px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(pin.label, bx + 10, by + (detailText ? 12 : 12));
+    const textX = bx + accentW + Math.round(8 * Math.min(1.35, ls));
     if (detailText) {
-      ctx.fillStyle = "#94a3b8";
-      ctx.font = "10px system-ui, sans-serif";
-      ctx.fillText(detailText, bx + 10, by + 26);
+      ctx.fillText(pin.label, textX, by + boxH * 0.36);
+      ctx.fillStyle = "#cbd5e1";
+      ctx.font = `500 ${detPx}px system-ui, sans-serif`;
+      ctx.fillText(detailText, textX, by + boxH * 0.72);
+    } else {
+      ctx.fillText(pin.label, textX, by + boxH / 2 + 0.5);
     }
   }
 
@@ -1335,57 +1359,71 @@ function drawHUDAndLowerThird(
   const showDist = scene.showDistances !== false;
   const distPts = showDist ? getDistanceSourcePoints(scene) : [];
   if (showDist && distPts.length >= 2) {
+    const ds = Math.max(0.7, Math.min(1.9, scene.distanceLabelScale ?? 1.3));
     const summary = computeRouteDistanceSummary(distPts);
     const isMultiLeg = distPts.length >= 3;
     const totalStr = formatDistance(summary.totalMeters);
     const directStr = formatDistance(summary.directMeters);
     const revealD = Math.max(0, Math.min(1, progress / 0.35));
 
+    const headerPx = Math.round(9.5 * ds);
+    const totalPx = Math.round(16.5 * ds);
+    const subPx = Math.round(10 * ds);
+    const directPx = Math.round(11.5 * ds);
+
     ctx.save();
     ctx.globalAlpha = revealD;
-    const cardW = isMultiLeg ? 196 : 148;
-    const cardH = isMultiLeg ? 72 : 50;
+    ctx.font = `800 ${totalPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const totalW = ctx.measureText(totalStr).width;
+    ctx.font = `700 ${directPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const directW = ctx.measureText(directStr).width;
+    const minCardW = Math.round((isMultiLeg ? 194 : 146) * ds);
+    const cardW = Math.min(width - 36, Math.max(minCardW, totalW + 34 * ds, directW + 115 * ds));
+    const dividerY = Math.round(14 + headerPx + totalPx + 12 * ds * 0.6);
+    const cardH = isMultiLeg ? Math.round(dividerY + subPx + 16 * ds * 0.85) : Math.round(14 + headerPx + totalPx + 16);
     const dx = width - cardW - 18;
     const dy = text.showCompass ? 80 : 18;
 
-    ctx.fillStyle = "rgba(9, 13, 22, 0.88)";
+    ctx.fillStyle = "rgba(9, 13, 22, 0.90)";
     drawRoundedRect(ctx, dx, dy, cardW, cardH, 8);
     ctx.fill();
     ctx.strokeStyle = scene.routes[0]?.color || accent;
-    ctx.lineWidth = 1.25;
+    ctx.lineWidth = 1.4;
     ctx.stroke();
 
     // Accent strip
     ctx.fillStyle = scene.routes[0]?.color || accent;
-    drawRoundedRect(ctx, dx, dy, 4, cardH, 3);
+    drawRoundedRect(ctx, dx, dy, Math.max(4, Math.round(4 * ds)), cardH, 3);
     ctx.fill();
 
+    const textLeft = dx + Math.round(13 * Math.min(1.3, ds));
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#94a3b8";
-    ctx.font = "700 9.5px system-ui, sans-serif";
-    ctx.fillText(isMultiLeg ? `TOTAL · ${distPts.length} POINTS` : "DISTANCE", dx + 13, dy + 15);
+    ctx.font = `700 ${headerPx}px system-ui, sans-serif`;
+    ctx.fillText(isMultiLeg ? `TOTAL · ${distPts.length} POINTS` : "DISTANCE", textLeft, dy + 10 + headerPx / 2);
 
     ctx.fillStyle = "#ffffff";
-    ctx.font = "800 17px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(totalStr, dx + 13, dy + (isMultiLeg ? 35 : 34));
+    ctx.font = `800 ${totalPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillText(totalStr, textLeft, dy + 14 + headerPx + totalPx / 2);
 
     if (isMultiLeg) {
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(dx + 12, dy + 49);
-      ctx.lineTo(dx + cardW - 12, dy + 49);
+      ctx.moveTo(dx + 12, dy + dividerY);
+      ctx.lineTo(dx + cardW - 12, dy + dividerY);
       ctx.stroke();
 
+      const rowY = dy + dividerY + (cardH - dividerY) / 2;
       ctx.fillStyle = "#94a3b8";
-      ctx.font = "600 9.5px system-ui, sans-serif";
-      ctx.fillText("START → END", dx + 13, dy + 61);
+      ctx.font = `600 ${subPx}px system-ui, sans-serif`;
+      ctx.fillText("START → END", textLeft, rowY);
 
       ctx.fillStyle = "#7dd3fc";
       ctx.textAlign = "right";
-      ctx.font = "700 11px ui-monospace, SFMono-Regular, Menlo, monospace";
-      ctx.fillText(directStr, dx + cardW - 11, dy + 61);
+      ctx.font = `800 ${directPx}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+      ctx.fillText(directStr, dx + cardW - 12, rowY);
     }
     ctx.restore();
   }
@@ -1638,6 +1676,8 @@ export function renderLocationScene(
 
   // Animated routes & leg distance tags (meters < 1km, km >= 1km)
   const showDistances = scene.showDistances !== false;
+  const distScale = scene.distanceLabelScale ?? 1.3;
+  const pinLabelScale = scene.pinLabelScale ?? 1.3;
   for (const route of scene.routes) {
     drawRoute(ctx, route, cam, width, height, progress);
     if (showDistances && route.points.length >= 2) {
@@ -1650,7 +1690,8 @@ export function renderLocationScene(
         width,
         height,
         progress,
-        false
+        false,
+        distScale
       );
     }
   }
@@ -1665,7 +1706,8 @@ export function renderLocationScene(
       width,
       height,
       progress,
-      true
+      true,
+      distScale
     );
   }
 
@@ -1688,6 +1730,7 @@ export function renderLocationScene(
       isMulti,
       arrivalFractions[idx] ?? 0.25,
       showStopNumbers,
+      pinLabelScale,
       onAssetLoaded
     );
   });
