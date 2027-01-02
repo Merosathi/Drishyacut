@@ -220,6 +220,7 @@ export interface TimelineClip {
   type: "image" | "video";
   name: string;
   url: string;
+  startTime?: number;
   duration: number;
   trimStart: number;
   sourceDuration: number;

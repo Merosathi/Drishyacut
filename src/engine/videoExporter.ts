@@ -241,8 +241,8 @@ async function seekVideoAndWait(
       done();
     }
   });
-  if (ensureFrameUploaded && vid.readyState >= 2) {
-    await waitForDecodedFrame(vid, 36);
+  if (ensureFrameUploaded && vid.readyState < 2) {
+    await waitForDecodedFrame(vid, 16);
   }
 }
 
@@ -577,26 +577,30 @@ async function findSupportedVideoEncoderConfig(
     note?: string
   ): Promise<SupportedVideoEncoderChoice | null> => {
     for (const codec of codecs) {
-      const config: VideoEncoderConfig = {
+      const baseConfig: VideoEncoderConfig = {
         codec,
         width,
         height,
         bitrate: bitrateBps,
         framerate: fps,
         bitrateMode: "variable",
-        // "realtime" prevents B-frame reordering so mp4-muxer gets strictly monotonic PTS/DTS (zero stutter/zigzag)
+        // "realtime" prevents B-frame reordering so mp4-muxer gets strictly monotonic PTS/DTS
         latencyMode: "realtime",
         ...(muxerCodec === "avc"
           ? { avc: { format: "avc" as const } }
           : { hevc: { format: "hevc" as const } }),
       };
-      try {
-        const res = await VideoEncoder.isConfigSupported(config);
-        if (res.supported && res.config) {
-          return { config: res.config, muxerCodec, note };
+      // Prefer GPU hardware acceleration (NVENC/QuickSync/VideoToolbox) for dramatically faster exports
+      for (const hw of ["prefer-hardware", "no-preference"] as const) {
+        try {
+          const config: VideoEncoderConfig = { ...baseConfig, hardwareAcceleration: hw };
+          const res = await VideoEncoder.isConfigSupported(config);
+          if (res.supported && res.config) {
+            return { config: res.config, muxerCodec, note };
+          }
+        } catch {
+          // try next option
         }
-      } catch {
-        // try next profile
       }
     }
     return null;
@@ -698,7 +702,7 @@ async function exportProjectToWebCodecsMp4(
     throw new Error("Unable to initialize export canvas.");
   }
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
+  ctx.imageSmoothingQuality = options.speedPreset === "quality" ? "high" : "medium";
 
   const bufferA = document.createElement("canvas");
   bufferA.width = width;
@@ -809,20 +813,21 @@ async function exportProjectToWebCodecsMp4(
         audioEncoder.encode(audioData);
         audioData.close();
 
-        if (audioEncoder.encodeQueueSize > 24) {
-          await new Promise<void>((r) => setTimeout(r, 4));
+        if (audioEncoder.encodeQueueSize > 48) {
+          await new Promise<void>((r) => setTimeout(r, 2));
         }
       }
       // Flush all AAC audio packets cleanly before decoding video frames so encoders never contend
       await audioEncoder.flush();
     }
 
-    // 3. Deterministically seek, wait for decoded GPU frame, paint, and encode every single video frame
+    // 3. Deterministically seek, paint, and encode every video frame with minimal stall overhead
     const timings = computeClipTimings(project.clips);
     const exportTexts = options.includeCaptions === false ? [] : project.texts;
     const totalFrames = Math.max(1, Math.round(exportDuration * fps));
-    const keyframeEvery = Math.max(15, fps); // 1-second GOP for instant, stutter-free playback & seeking
-    const seekTolerance = Math.min(0.004, 0.25 / fps);
+    const keyframeEvery = Math.max(30, fps * 2); // 2-second GOP for faster encoding & smaller files
+    const seekTolerance = Math.min(0.015, 0.44 / fps);
+    const maxQueueSize = width * height >= 3840 * 2000 ? 12 : 24;
     let lastProgressReport = 0;
     const loopStartWall = performance.now();
 
@@ -875,7 +880,7 @@ async function exportProjectToWebCodecsMp4(
           Array.from(seekTargets.entries()).map(async ([url, target]) => {
             const vid = cache.videos.get(url);
             if (vid) {
-              await seekVideoAndWait(vid, target, seekTolerance, 1100, true);
+              await seekVideoAndWait(vid, target, seekTolerance, 600, false);
             }
           })
         );
@@ -907,20 +912,19 @@ async function exportProjectToWebCodecsMp4(
         frame.close();
       }
 
-      // Backpressure guard keeps memory flat and pacing steady on long 1080p/4K exports
-      while (videoEncoder.encodeQueueSize > 6 && !encoderError && !options.signal?.aborted) {
-        await new Promise<void>((r) => setTimeout(r, 6));
+      // Backpressure guard keeps memory bounded without stalling GPU/hardware pipelines
+      while (videoEncoder.encodeQueueSize > maxQueueSize && !encoderError && !options.signal?.aborted) {
+        await new Promise<void>((r) => setTimeout(r, 3));
       }
 
       const now = performance.now();
-      if (now - lastProgressReport > 90 || frameIdx === totalFrames - 1) {
+      if (now - lastProgressReport > 140 || frameIdx === totalFrames - 1) {
         lastProgressReport = now;
         const frac = (frameIdx + 1) / totalFrames;
         const pct = Math.min(98, Math.max(5, Math.round(5 + frac * 92)));
         const elapsedWall = (now - loopStartWall) / 1000;
-        const etaSec = frac > 0.03 ? Math.max(0, Math.ceil((elapsedWall / frac) * (1 - frac))) : 0;
+        const etaSec = frac > 0.02 ? Math.max(0, Math.ceil((elapsedWall / frac) * (1 - frac))) : 0;
         options.onProgress(pct, Math.min(exportDuration, localSec), exportDuration, etaSec);
-      } else if (frameIdx % 3 === 0) {
         await new Promise<void>((r) => setTimeout(r, 0));
       }
     }

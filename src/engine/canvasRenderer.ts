@@ -2443,30 +2443,28 @@ export function renderFrame({
       }
 
       if (!renderedTransition) {
-        let active = timings.find((t) => currentTime >= t.startTime && currentTime <= t.endTime);
-        if (!active && currentTime > timings[timings.length - 1].endTime) {
-          active = timings[timings.length - 1];
+        const active = timings.find((t) => currentTime >= t.startTime - 0.001 && currentTime <= t.endTime + 0.001);
+
+        if (active) {
+          const localTime = Math.max(0, Math.min(active.clip.duration, currentTime - active.startTime));
+          const fb = allUrls.filter((u) => u !== active.clip.url);
+          renderClipToContext(ctx, active.clip, localTime, width, height, cache, onMediaReady, fb, isExporting);
+
+          const animScale = evaluateKeyframes(active.clip.keyframes?.scale, localTime, active.clip.scale ?? 100);
+          const animRotation = evaluateKeyframes(active.clip.keyframes?.rotation, localTime, active.clip.rotation ?? 0);
+          const animPosX = evaluateKeyframes(active.clip.keyframes?.x, localTime, active.clip.posX ?? 0.5);
+          const animPosY = evaluateKeyframes(active.clip.keyframes?.y, localTime, active.clip.posY ?? 0.5);
+          const s = animScale / 100;
+          activeClipBounds = {
+            id: active.clip.id,
+            cx: animPosX * width,
+            cy: animPosY * height,
+            w: width * s,
+            h: height * s,
+            scale: animScale,
+            rotation: animRotation,
+          };
         }
-        if (!active) active = timings[0];
-
-        const localTime = Math.max(0, Math.min(active.clip.duration, currentTime - active.startTime));
-        const fb = allUrls.filter((u) => u !== active!.clip.url);
-        renderClipToContext(ctx, active.clip, localTime, width, height, cache, onMediaReady, fb, isExporting);
-
-        const animScale = evaluateKeyframes(active.clip.keyframes?.scale, localTime, active.clip.scale ?? 100);
-        const animRotation = evaluateKeyframes(active.clip.keyframes?.rotation, localTime, active.clip.rotation ?? 0);
-        const animPosX = evaluateKeyframes(active.clip.keyframes?.x, localTime, active.clip.posX ?? 0.5);
-        const animPosY = evaluateKeyframes(active.clip.keyframes?.y, localTime, active.clip.posY ?? 0.5);
-        const s = animScale / 100;
-        activeClipBounds = {
-          id: active.clip.id,
-          cx: animPosX * width,
-          cy: animPosY * height,
-          w: width * s,
-          h: height * s,
-          scale: animScale,
-          rotation: animRotation,
-        };
       }
     }
   }

@@ -35,7 +35,7 @@ export interface ProjectedPoint {
 // ---------- In-memory CORS-safe Tile & Image Cache ----------
 const tileCache = new Map<string, HTMLImageElement | "loading" | "error">();
 const customImageCache = new Map<string, HTMLImageElement | "loading" | "error">();
-const MAX_CACHED_TILES = 360;
+const MAX_CACHED_TILES = 720;
 
 function pruneTileCache() {
   if (tileCache.size <= MAX_CACHED_TILES) return;
@@ -1740,4 +1740,102 @@ export function renderLocationScene(
 
   ctx.restore();
   return cam;
+}
+
+/**
+ * Pre-fetch and decode every map tile, custom image, pin photo, and country flag
+ * referenced across the entire animation (p = 0..1) so exported video matches preview
+ * with zero blank tiles, blurry pops, or missing flag masks.
+ */
+export async function preloadSceneAssets(
+  scene: LocationStudioScene,
+  logicalWidth: number,
+  logicalHeight: number,
+  onProgress?: (fraction: number) => void,
+  timeoutMs = 8000
+): Promise<void> {
+  const tileKeys = new Set<string>();
+  const imageUrls = new Set<string>();
+
+  if (scene.customMapUrl) imageUrls.add(scene.customMapUrl);
+  if (scene.afterMapUrl) imageUrls.add(scene.afterMapUrl);
+  for (const reg of scene.regions) {
+    if (reg.useFlagMask && reg.flagUrl) imageUrls.add(reg.flagUrl);
+  }
+  for (const pin of scene.pins) {
+    if (pin.photoUrl) imageUrls.add(pin.photoUrl);
+  }
+
+  // Trigger image fetches
+  for (const url of imageUrls) {
+    getOrLoadImage(url);
+  }
+
+  // Sample animation keyframes to gather every visible tile at every zoom level visited
+  if (scene.mapStyle !== "custom") {
+    const sampleSteps = 10;
+    const afterStyle: MapStyleId = scene.afterMapUrl
+      ? "custom"
+      : scene.mapStyle === "satellite"
+      ? "dark"
+      : "satellite";
+    const stylesToWarm: MapStyleId[] =
+      scene.templateId === "before-after-map" && afterStyle !== "custom"
+        ? [scene.mapStyle, afterStyle]
+        : [scene.mapStyle];
+
+    for (let s = 0; s <= sampleSteps; s += 1) {
+      const p = s / sampleSteps;
+      const cam = computeCameraState(scene, p);
+      const padFactor =
+        cam.tiltDeg > 20 ? 1.85 : cam.tiltDeg > 0.5 || Math.abs(cam.bearingDeg) > 0.5 ? 1.5 : 1;
+      const bw = Math.round(logicalWidth * padFactor);
+      const bh = Math.round(logicalHeight * padFactor);
+
+      const z = Math.max(2, Math.min(17, Math.round(cam.zoom)));
+      const tileScale = Math.pow(2, cam.zoom - z);
+      const eff = TILE_SIZE * tileScale;
+      const cWorldZ = latLngToWorldPx(cam.centerLat, cam.centerLng, z);
+      const halfCols = Math.ceil(bw / 2 / eff) + 1;
+      const halfRows = Math.ceil(bh / 2 / eff) + 1;
+      const cTileX = Math.floor(cWorldZ.x / TILE_SIZE);
+      const cTileY = Math.floor(cWorldZ.y / TILE_SIZE);
+      const maxIdx = Math.pow(2, z);
+
+      for (const st of stylesToWarm) {
+        for (let ty = cTileY - halfRows; ty <= cTileY + halfRows; ty += 1) {
+          if (ty < 0 || ty >= maxIdx) continue;
+          for (let tx = cTileX - halfCols; tx <= cTileX + halfCols; tx += 1) {
+            const wx = ((tx % maxIdx) + maxIdx) % maxIdx;
+            const key = `${st}/${z}/${wx}/${ty}`;
+            if (!tileKeys.has(key)) {
+              tileKeys.add(key);
+              getOrLoadTile(st, z, wx, ty);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const total = tileKeys.size + imageUrls.size;
+  if (total === 0) {
+    onProgress?.(1);
+    return;
+  }
+
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    let pending = 0;
+    for (const key of tileKeys) {
+      if (tileCache.get(key) === "loading") pending += 1;
+    }
+    for (const url of imageUrls) {
+      if (customImageCache.get(url) === "loading") pending += 1;
+    }
+    onProgress?.((total - pending) / total);
+    if (pending === 0) break;
+    await new Promise((r) => setTimeout(r, 60));
+  }
+  onProgress?.(1);
 }

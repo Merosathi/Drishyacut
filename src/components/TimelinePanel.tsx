@@ -4,10 +4,13 @@ import {
   AudioWaveform,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
+  Copy,
   Eye,
   EyeOff,
   Flag,
   GripHorizontal,
+  Keyboard,
   Layers,
   Link2,
   Lock,
@@ -193,6 +196,17 @@ interface TimelinePanelProps {
     gapStart: number,
     gapEnd: number
   ) => void;
+  onRippleDeleteVideoGap?: (gapStart: number, gapEnd: number) => void;
+  onUpdateClipTiming?: (clipId: string, startTime: number, duration: number) => void;
+  onMoveClipToLayer?: (clipId: string, startTime: number) => void;
+  onMoveLayerToVideo?: (layerId: string, startTime: number) => void;
+  onCopySelected?: () => void;
+  onPasteClipboard?: () => void;
+  hasClipboard?: boolean;
+  cutShortcutKey?: string;
+  onChangeCutShortcutKey?: (key: string) => void;
+  cutKeyMode?: "razor" | "split";
+  onChangeCutKeyMode?: (mode: "razor" | "split") => void;
   isPlaying?: boolean;
   getAudioLevels?: () => { lDb: number; rDb: number };
 }
@@ -244,6 +258,17 @@ export function TimelinePanel({
   onDeleteAudioRange,
   onFadeAudioRange,
   onRippleDeleteAudioGap,
+  onRippleDeleteVideoGap,
+  onUpdateClipTiming,
+  onMoveClipToLayer,
+  onMoveLayerToVideo,
+  onCopySelected,
+  onPasteClipboard,
+  hasClipboard = false,
+  cutShortcutKey = "x",
+  onChangeCutShortcutKey,
+  cutKeyMode = "razor",
+  onChangeCutKeyMode,
   isPlaying = false,
   getAudioLevels,
 }: TimelinePanelProps) {
@@ -252,15 +277,20 @@ export function TimelinePanel({
   const [dragHoverClipId, setDragHoverClipId] = useState<string | null>(null);
   const [dragHoverTransId, setDragHoverTransId] = useState<string | null>(null);
   const [dragHoverLayerTrack, setDragHoverLayerTrack] = useState(false);
+  const [dragHoverVideoTrack, setDragHoverVideoTrack] = useState(false);
   const [dragHoverAudioLane, setDragHoverAudioLane] = useState<number | null>(null);
   const [razorHoverTime, setRazorHoverTime] = useState<number | null>(null);
   const [audioViewMode, setAudioViewMode] = useState<AudioLayerViewMode>("waveform");
+  const [cutKeyPopoverOpen, setCutKeyPopoverOpen] = useState(false);
+  const [listeningCutKey, setListeningCutKey] = useState(false);
+  const [viewport, setViewport] = useState({ left: 0, width: 1200 });
   const [audioSel, setAudioSel] = useState<{
     trackId: string;
     startFrac: number;
     endFrac: number;
   } | null>(null);
   const [selectedGap, setSelectedGap] = useState<{
+    kind: "audio" | "video";
     laneIdx: number;
     startTime: number;
     endTime: number;
@@ -271,8 +301,10 @@ export function TimelinePanel({
     clipId: string;
     active: boolean;
     dx: number;
-    insertIndex: number;
+    dy: number;
+    overLayer: boolean;
   } | null>(null);
+  const [layerDragOverVideo, setLayerDragOverVideo] = useState(false);
   const [trackHeights, setTrackHeights] = useState({
     text: 28,
     layer: 34,
@@ -314,6 +346,48 @@ export function TimelinePanel({
   const clipTimings = useMemo(() => computeClipTimings(clips), [clips]);
   const timelineWidth = Math.max(760, Math.ceil((totalDuration + 4) * zoom));
 
+  // Track visible horizontal scroll viewport so audio waveforms render 1:1 razor-sharp at any clip length
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let raf = 0;
+    const syncViewport = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        setViewport({ left: el.scrollLeft, width: el.clientWidth || 1200 });
+      });
+    };
+    syncViewport();
+    el.addEventListener("scroll", syncViewport, { passive: true });
+    const ro = new ResizeObserver(syncViewport);
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      el.removeEventListener("scroll", syncViewport);
+      ro.disconnect();
+    };
+  }, []);
+
+  // Listen for a custom key press when user chooses "Custom" in Cut Key picker
+  useEffect(() => {
+    if (!listeningCutKey || !onChangeCutShortcutKey) return;
+    const onCaptureKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setListeningCutKey(false);
+        return;
+      }
+      if (e.key.length === 1 && /^[a-z0-9]$/i.test(e.key)) {
+        onChangeCutShortcutKey(e.key.toLowerCase());
+        setListeningCutKey(false);
+        setCutKeyPopoverOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onCaptureKey, true);
+    return () => window.removeEventListener("keydown", onCaptureKey, true);
+  }, [listeningCutKey, onChangeCutShortcutKey]);
+
   // Keep playhead centered inside scroll viewport whenever user zooms with - / + or slider
   const prevZoomRef = useRef(zoom);
   useEffect(() => {
@@ -323,6 +397,7 @@ export function TimelinePanel({
     const playheadX = currentTime * zoom;
     const halfView = el.clientWidth / 2;
     el.scrollLeft = Math.max(0, playheadX - halfView);
+    setViewport({ left: el.scrollLeft, width: el.clientWidth || 1200 });
   }, [zoom, currentTime]);
 
   const rulerStep = useMemo(() => {
@@ -393,13 +468,21 @@ export function TimelinePanel({
     onSelect({ kind: "layer", id: item.id });
     if (trackControls.layersLocked || item.locked) return;
     const startX = e.clientX;
+    const startY = e.clientY;
     const initStart = item.startTime;
     const initDur = item.duration;
+    let lastStart = initStart;
+    let dropOnVideo = false;
+    const dropThresholdY = Math.max(24, trackHeights.layer * 0.72);
 
     const onMove = (ev: PointerEvent) => {
       const dt = (ev.clientX - startX) / zoom;
       if (mode === "move") {
-        onUpdateLayerTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur);
+        lastStart = Math.max(0, Number((initStart + dt).toFixed(2)));
+        onUpdateLayerTiming(item.id, lastStart, initDur);
+        dropOnVideo = Boolean(onMoveLayerToVideo) && !trackControls.videoLocked && ev.clientY - startY > dropThresholdY;
+        setLayerDragOverVideo(dropOnVideo);
+        setDragHoverVideoTrack(dropOnVideo);
       } else {
         onUpdateLayerTiming(item.id, initStart, Math.max(0.5, Number((initDur + dt).toFixed(2))));
       }
@@ -407,6 +490,11 @@ export function TimelinePanel({
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      setLayerDragOverVideo(false);
+      setDragHoverVideoTrack(false);
+      if (dropOnVideo && onMoveLayerToVideo) {
+        onMoveLayerToVideo(item.id, lastStart);
+      }
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
@@ -460,14 +548,16 @@ export function TimelinePanel({
       const dt = (ev.clientX - startX) / zoom;
       if (mode === "move") {
         const deltaLane = Math.round((ev.clientY - startY) / laneH);
-        const maxLane = Math.max(resolvedAudioLaneCount - 1, laneIdx);
+        // Allow dragging up to A1 or down onto a brand new lane slot (auto-creates A3/A4/...)
+        const maxLane = Math.max(resolvedAudioLaneCount, laneIdx + 1);
         const nextLane = Math.max(0, Math.min(maxLane, laneIdx + deltaLane));
+        const nextStart = Math.max(0, Number((initStart + dt).toFixed(2)));
         if (nextLane !== laneIdx && audioLaneStates[nextLane]?.locked) {
-          onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur, laneIdx);
+          onUpdateAudioTiming(item.id, nextStart, initDur, laneIdx);
           setDragHoverAudioLane(null);
         } else {
           setDragHoverAudioLane(nextLane !== laneIdx ? nextLane : null);
-          onUpdateAudioTiming(item.id, Math.max(0, Number((initStart + dt).toFixed(2))), initDur, nextLane);
+          onUpdateAudioTiming(item.id, nextStart, initDur, nextLane);
         }
       } else {
         const nextDur = Math.max(0.8, Math.min(item.sourceDuration, initDur + dt));
@@ -483,49 +573,70 @@ export function TimelinePanel({
     window.addEventListener("pointerup", onUp);
   };
 
-  // Drag-to-reorder a video clip (keeps linked audio synced in App.tsx)
+  // Free drag video clip horizontally in time (creates/closes gaps, moves linked audio)
+  // OR drag UP onto the Layer track to promote into a PiP/overlay layer!
   const startVideoClipDrag = (
     e: React.PointerEvent,
     clip: TimelineClip,
-    clipIdx: number
+    clipStartTime: number
   ) => {
     if (e.button !== 0 || timelineTool === "razor" || trackControls.videoLocked) return;
-    if (!onReorderClipToIndex || clips.length < 2) return;
+    if (!onUpdateClipTiming && !onReorderClipToIndex) return;
     const startX = e.clientX;
+    const startY = e.clientY;
+    const initStart = clipStartTime;
+    const upThresholdY = Math.max(26, trackHeights.video * 0.55);
     let moved = false;
-    let latestInsertIdx = clipIdx;
-
-    const computeInsertIndex = (clientX: number): number => {
-      const el = rulerRef.current;
-      if (!el) return clipIdx;
-      const timelineX = clientX - el.getBoundingClientRect().left;
-      const t = timelineX / zoom;
-      for (let i = 0; i < clipTimings.length; i++) {
-        const mid = (clipTimings[i].startTime + clipTimings[i].endTime) * 0.5;
-        if (t < mid) return i;
-      }
-      return clipTimings.length - 1;
-    };
+    let overLayer = false;
+    let latestStart = initStart;
 
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
-      if (!moved && Math.abs(dx) < 6) return;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
       moved = true;
-      const nextIdx = computeInsertIndex(ev.clientX);
-      latestInsertIdx = nextIdx;
-      setVideoDrag({ clipId: clip.id, active: true, dx, insertIndex: nextIdx });
+      overLayer = Boolean(onMoveClipToLayer) && !trackControls.layersLocked && dy < -upThresholdY;
+      setDragHoverLayerTrack(overLayer);
+
+      let nextStart = Math.max(0, initStart + dx / zoom);
+      // Gentle magnetic snap to playhead and neighbor edges within 8px
+      const snapPx = 8;
+      if (Math.abs(nextStart - currentTime) * zoom < snapPx) {
+        nextStart = currentTime;
+      } else {
+        for (const t of clipTimings) {
+          if (t.clip.id === clip.id) continue;
+          if (Math.abs(nextStart - t.endTime) * zoom < snapPx) {
+            nextStart = t.endTime;
+            break;
+          }
+          if (Math.abs(nextStart + clip.duration - t.startTime) * zoom < snapPx) {
+            nextStart = Math.max(0, t.startTime - clip.duration);
+            break;
+          }
+        }
+      }
+      latestStart = Number(nextStart.toFixed(2));
+      if (onUpdateClipTiming && !overLayer) {
+        onUpdateClipTiming(clip.id, latestStart, clip.duration);
+        setVideoDrag(null);
+      } else {
+        setVideoDrag({ clipId: clip.id, active: true, dx, dy, overLayer });
+      }
     };
 
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      setDragHoverLayerTrack(false);
+      setVideoDrag(null);
       if (moved) {
-        onSelect({ kind: "clip", id: clip.id });
-        if (latestInsertIdx !== clipIdx) {
-          onReorderClipToIndex(clip.id, latestInsertIdx);
+        if (overLayer && onMoveClipToLayer) {
+          onMoveClipToLayer(clip.id, latestStart);
+        } else {
+          onSelect({ kind: "clip", id: clip.id });
         }
       }
-      setVideoDrag(null);
     };
 
     window.addEventListener("pointermove", onMove);
@@ -655,8 +766,12 @@ export function TimelinePanel({
   };
 
   const closeSelectedGap = () => {
-    if (!selectedGap || !onRippleDeleteAudioGap) return;
-    onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+    if (!selectedGap) return;
+    if (selectedGap.kind === "video" && onRippleDeleteVideoGap) {
+      onRippleDeleteVideoGap(selectedGap.startTime, selectedGap.endTime);
+    } else if (selectedGap.kind === "audio" && onRippleDeleteAudioGap) {
+      onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+    }
     setSelectedGap(null);
   };
 
@@ -667,9 +782,9 @@ export function TimelinePanel({
     }
   }, [selected, selectedGap]);
 
-  // Press Delete / Backspace to ripple-close the highlighted audio gap (Premiere Pro style)
+  // Press Delete / Backspace to ripple-close the highlighted video OR audio gap (Premiere Pro style)
   useEffect(() => {
-    if (!selectedGap || !onRippleDeleteAudioGap) return;
+    if (!selectedGap) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (
         e.target instanceof HTMLInputElement ||
@@ -681,7 +796,11 @@ export function TimelinePanel({
       if (e.key === "Delete" || e.key === "Backspace") {
         e.preventDefault();
         e.stopPropagation();
-        onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+        if (selectedGap.kind === "video" && onRippleDeleteVideoGap) {
+          onRippleDeleteVideoGap(selectedGap.startTime, selectedGap.endTime);
+        } else if (selectedGap.kind === "audio" && onRippleDeleteAudioGap) {
+          onRippleDeleteAudioGap(selectedGap.laneIdx, selectedGap.startTime, selectedGap.endTime);
+        }
         setSelectedGap(null);
       } else if (e.key === "Escape") {
         setSelectedGap(null);
@@ -689,7 +808,7 @@ export function TimelinePanel({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [selectedGap, onRippleDeleteAudioGap]);
+  }, [selectedGap, onRippleDeleteAudioGap, onRippleDeleteVideoGap]);
 
   const parseDragPayload = (e: React.DragEvent): DragPayload | null => {
     const raw = e.dataTransfer.getData("application/x-drishya");
@@ -722,20 +841,134 @@ export function TimelinePanel({
             <MousePointer2 className="w-3.5 h-3.5" />
           </button>
 
-          {/* Razor Cut Tool (C) — clicks directly on video OR audio to split both together */}
-          <button
-            onClick={() => onToolChange(timelineTool === "razor" ? "select" : "razor")}
-            title="Razor Cut Tool (C) — click video or audio to split both together"
-            className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
-              timelineTool === "razor"
-                ? "bg-[#e85d35] text-white shadow-sm"
-                : "text-[#b8bfd2] hover:text-white hover:bg-[#1e222e]"
-            }`}
-          >
-            <Scissors className="w-3.5 h-3.5" />
-            <span>Cut</span>
-            <span className={`text-[9px] font-mono ${timelineTool === "razor" ? "text-white/80" : "text-[#6d748a]"}`}>C</span>
-          </button>
+          {/* Customizable Razor Cut Tool (default X) + Key Picker */}
+          <div className="relative flex items-center shrink-0">
+            <button
+              onClick={() => onToolChange(timelineTool === "razor" ? "select" : "razor")}
+              title={`Cut / Razor Tool (${cutShortcutKey.toUpperCase()}) — click video or audio to cut both together`}
+              className={`flex items-center gap-1 pl-2 pr-1.5 py-1 rounded-l text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                timelineTool === "razor"
+                  ? "bg-[#e85d35] text-white shadow-sm"
+                  : "text-[#b8bfd2] hover:text-white hover:bg-[#1e222e]"
+              }`}
+            >
+              <Scissors className="w-3.5 h-3.5" />
+              <span>Cut</span>
+              <span
+                className={`text-[9px] font-mono px-1 rounded ${
+                  timelineTool === "razor" ? "bg-black/20 text-white" : "bg-[#1a1e29] text-[#9fb1cc]"
+                }`}
+              >
+                {cutShortcutKey.toUpperCase()}
+              </span>
+            </button>
+            {onChangeCutShortcutKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  setListeningCutKey(false);
+                  setCutKeyPopoverOpen((v) => !v);
+                }}
+                title="Change Cut shortcut key"
+                className={`px-1 py-1 rounded-r text-[10px] border-l border-white/10 transition-colors cursor-pointer ${
+                  timelineTool === "razor"
+                    ? "bg-[#d64f29] text-white hover:bg-[#bf4320]"
+                    : "text-[#7a8298] hover:text-white hover:bg-[#1e222e]"
+                }`}
+              >
+                <Keyboard className="w-3 h-3" />
+              </button>
+            )}
+
+            {cutKeyPopoverOpen && onChangeCutShortcutKey && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute top-full left-0 mt-1.5 z-50 w-56 rounded-lg bg-[#141720] border border-[#2c3345] shadow-2xl p-2.5 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9096a8]">
+                    Cut Shortcut Key
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCutKeyPopoverOpen(false);
+                      setListeningCutKey(false);
+                    }}
+                    className="text-[#6d748a] hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-1">
+                  {["x", "c", "b", "r", "s"].map((k) => {
+                    const active = cutShortcutKey.toLowerCase() === k;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => {
+                          onChangeCutShortcutKey(k);
+                          setListeningCutKey(false);
+                        }}
+                        className={`px-2 py-1 rounded font-mono text-[11px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? "bg-[#e85d35] text-white"
+                            : "bg-[#0d0f15] border border-[#262c3c] text-[#c5cbdc] hover:border-[#4b5675]"
+                        }`}
+                      >
+                        {k.toUpperCase()}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setListeningCutKey(true)}
+                    className={`px-2 py-1 rounded text-[10px] font-medium cursor-pointer transition-colors ${
+                      listeningCutKey
+                        ? "bg-[#38bdf8] text-[#081018] animate-pulse"
+                        : "bg-[#1a1f2c] border border-[#2c3345] text-[#9fb1cc] hover:text-white"
+                    }`}
+                  >
+                    {listeningCutKey ? "Press any key..." : "Custom"}
+                  </button>
+                </div>
+
+                {onChangeCutKeyMode && (
+                  <div className="pt-1.5 border-t border-[#222736] space-y-1">
+                    <span className="text-[9.5px] font-semibold uppercase tracking-wider text-[#6d748a]">
+                      When Key Is Pressed
+                    </span>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onChangeCutKeyMode("razor")}
+                        className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer ${
+                          cutKeyMode === "razor"
+                            ? "bg-[#38bdf8]/20 text-[#7dd3fc] border border-[#38bdf8]/50"
+                            : "bg-[#0d0f15] text-[#8a91a6] border border-[#222736] hover:text-white"
+                        }`}
+                      >
+                        Razor Tool
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeCutKeyMode("split")}
+                        className={`px-1.5 py-1 rounded text-[10px] font-medium cursor-pointer ${
+                          cutKeyMode === "split"
+                            ? "bg-[#38bdf8]/20 text-[#7dd3fc] border border-[#38bdf8]/50"
+                            : "bg-[#0d0f15] text-[#8a91a6] border border-[#222736] hover:text-white"
+                        }`}
+                      >
+                        Split Playhead
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Linked Selection Toggle (Video + Audio together vs independent) */}
           <button
@@ -884,13 +1117,36 @@ export function TimelinePanel({
             </>
           )}
 
+          {onCopySelected && (
+            <button
+              onClick={onCopySelected}
+              disabled={!selected || selected.kind === "transition"}
+              title="Copy selected video, audio, layer or text (Ctrl+C)"
+              className="flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-white hover:bg-[#1e222e] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Copy</span>
+            </button>
+          )}
+          {onPasteClipboard && (
+            <button
+              onClick={onPasteClipboard}
+              disabled={!hasClipboard}
+              title="Paste copied clip at playhead (Ctrl+V)"
+              className="flex items-center gap-1 px-1.5 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-[#7dd3fc] hover:bg-[#1e222e] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Paste</span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               if (selectedGap) closeSelectedGap();
               else onDeleteSelected();
             }}
             disabled={!selected && !selectedGap}
-            title={selectedGap ? "Delete selected gap & join audio (Del)" : "Delete selected (Del)"}
+            title={selectedGap ? "Delete selected gap & join clips (Del / Backspace)" : "Delete selected (leaves gap)"}
             className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-[#b8bfd2] hover:text-red-400 hover:bg-[#1e222e] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -1267,12 +1523,17 @@ export function TimelinePanel({
               }}
               style={{ height: trackHeights.layer }}
               className={`border-b border-[#1c202a] relative transition-colors ${
-                dragHoverLayerTrack ? "bg-[#38bdf8]/12" : ""
+                dragHoverLayerTrack ? "bg-[#38bdf8]/18 ring-1 ring-inset ring-[#38bdf8]/70" : ""
               } ${trackControls.layersHidden ? "opacity-45" : ""}`}
             >
-              {layers.length === 0 && (
+              {layers.length === 0 && !dragHoverLayerTrack && (
                 <div className="h-full flex items-center px-3 text-[10px] text-[#4b5369] pointer-events-none">
                   Drag image or video here to add a PiP overlay layer
+                </div>
+              )}
+              {dragHoverLayerTrack && (
+                <div className="h-full flex items-center justify-center text-[10px] font-semibold text-[#7dd3fc] pointer-events-none">
+                  Drop to place on Layer track
                 </div>
               )}
 
@@ -1321,10 +1582,94 @@ export function TimelinePanel({
             {/* Video / Image Clips Track */}
             <div
               style={{ height: trackHeights.video }}
-              className={`border-b border-[#1c202a] relative ${
-                trackControls.videoHidden ? "opacity-45" : ""
-              }`}
+              className={`border-b border-[#1c202a] relative transition-colors ${
+                dragHoverVideoTrack ? "bg-[#e85d35]/14 ring-1 ring-inset ring-[#e85d35]/70" : ""
+              } ${trackControls.videoHidden ? "opacity-45" : ""}`}
             >
+              {layerDragOverVideo && (
+                <div className="absolute inset-0 z-30 flex items-center justify-center text-[10px] font-semibold text-[#ffab91] pointer-events-none">
+                  Drop to move to Video track
+                </div>
+              )}
+
+              {/* Clickable empty gap zones on Video track (Click + Delete/Backspace to close gap) */}
+              {onRippleDeleteVideoGap &&
+                !trackControls.videoLocked &&
+                (() => {
+                  const sortedTimings = [...clipTimings].sort((a, b) => a.startTime - b.startTime);
+                  const videoGaps: Array<{ startTime: number; endTime: number; duration: number }> = [];
+                  let cursorEnd = 0;
+                  for (const t of sortedTimings) {
+                    if (t.startTime > cursorEnd + 0.08) {
+                      videoGaps.push({
+                        startTime: cursorEnd,
+                        endTime: t.startTime,
+                        duration: t.startTime - cursorEnd,
+                      });
+                    }
+                    cursorEnd = Math.max(cursorEnd, t.endTime);
+                  }
+                  return videoGaps.map((gap) => {
+                    const gapLeft = gap.startTime * zoom;
+                    const gapWidth = Math.max(10, gap.duration * zoom);
+                    const isGapSel =
+                      selectedGap?.kind === "video" &&
+                      Math.abs(selectedGap.startTime - gap.startTime) < 0.05;
+                    return (
+                      <div
+                        key={`vgap-${gap.startTime.toFixed(2)}`}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          onSelect(null);
+                          clearAudioSelection();
+                          setSelectedGap({
+                            kind: "video",
+                            laneIdx: -1,
+                            startTime: gap.startTime,
+                            endTime: gap.endTime,
+                          });
+                        }}
+                        title={`Empty video gap (${gap.duration.toFixed(1)}s) — Click then press Delete / Backspace to join clips`}
+                        style={{
+                          left: gapLeft,
+                          width: gapWidth,
+                          backgroundImage: isGapSel
+                            ? "repeating-linear-gradient(-45deg, rgba(232,93,53,0.24), rgba(232,93,53,0.24) 6px, rgba(32,18,14,0.32) 6px, rgba(32,18,14,0.32) 12px)"
+                            : undefined,
+                        }}
+                        className={`absolute top-1.5 bottom-1.5 rounded-md flex items-center justify-center cursor-pointer transition-all group/vgap ${
+                          isGapSel
+                            ? "border border-[#ff9a76] ring-1 ring-[#e85d35]/80 z-10"
+                            : "border border-dashed border-[#363d52]/60 hover:border-[#ff9a76]/70 hover:bg-[#e85d35]/10"
+                        }`}
+                      >
+                        {isGapSel ? (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRippleDeleteVideoGap(gap.startTime, gap.endTime);
+                              setSelectedGap(null);
+                            }}
+                            title="Close gap & join clips (Delete / Backspace)"
+                            className="px-2 py-0.5 rounded bg-[#2a140e]/95 hover:bg-[#5e2718] border border-[#ff9a76] text-[9.5px] font-semibold text-[#ffe8df] shadow whitespace-nowrap cursor-pointer flex items-center gap-1"
+                          >
+                            <Trash2 className="w-2.5 h-2.5 text-[#ffab91]" />
+                            <span>Join ({gap.duration.toFixed(1)}s)</span>
+                          </button>
+                        ) : (
+                          gapWidth >= 46 && (
+                            <span className="opacity-0 group-hover/vgap:opacity-100 text-[9px] font-mono text-[#ffab91] bg-[#16100e]/90 px-1.5 py-0.5 rounded pointer-events-none transition-opacity whitespace-nowrap">
+                              Gap · {gap.duration.toFixed(1)}s
+                            </span>
+                          )
+                        )}
+                      </div>
+                    );
+                  });
+                })()}
+
               {clipTimings.map((timing) => {
                 const { clip, startTime, index } = timing;
                 const left = startTime * zoom;
@@ -1349,7 +1694,7 @@ export function TimelinePanel({
                 return (
                   <React.Fragment key={clip.id}>
                     <div
-                      onPointerDown={(e) => startVideoClipDrag(e, clip, index)}
+                      onPointerDown={(e) => startVideoClipDrag(e, clip, startTime)}
                       onClick={(e) => {
                         if (timelineTool === "razor" && rulerRef.current) {
                           e.stopPropagation();
@@ -1360,7 +1705,7 @@ export function TimelinePanel({
                         }
                         onSelect({ kind: "clip", id: clip.id });
                       }}
-                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to split Video + Audio here" : "Drag to reorder (linked audio moves together) · C for Razor Cut"})`}
+                      title={`${clip.name}\nStart: ${formatShortTime(startTime)}\nEnd: ${formatShortTime(timing.endTime)}\nDuration: ${clip.duration.toFixed(2)}s\n(${timelineTool === "razor" ? "Click to cut Video + Audio here" : `Drag left/right freely or UP to Layer track · ${cutShortcutKey.toUpperCase()} for Cut`})`}
                       onDragOver={(e) => {
                         if (e.dataTransfer.types.includes("application/x-drishya")) {
                           e.preventDefault();
@@ -1379,11 +1724,13 @@ export function TimelinePanel({
                       style={{
                         left,
                         width,
-                        transform: isDraggingThis ? `translateX(${videoDrag.dx}px)` : undefined,
+                        transform: isDraggingThis
+                          ? `translate(${videoDrag.dx}px, ${videoDrag.overLayer ? videoDrag.dy : 0}px)`
+                          : undefined,
                       }}
                       className={`absolute top-1.5 bottom-1.5 rounded-md overflow-hidden group ${
                         isDraggingThis
-                          ? "opacity-80 scale-[1.02] z-30 shadow-xl ring-2 ring-[#3ea6ff] cursor-grabbing"
+                          ? "opacity-75 scale-[1.02] z-40 shadow-2xl ring-2 ring-[#38bdf8] cursor-grabbing"
                           : "transition-shadow"
                       } ${
                         timelineTool === "razor" ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
@@ -1488,19 +1835,6 @@ export function TimelinePanel({
                   </React.Fragment>
                 );
               })}
-              {/* Visual drop insertion indicator while reordering a video clip */}
-              {videoDrag?.active && clipTimings[videoDrag.insertIndex] && (
-                <div
-                  style={{
-                    left:
-                      (videoDrag.insertIndex >
-                      clipTimings.findIndex((t) => t.clip.id === videoDrag.clipId)
-                        ? clipTimings[videoDrag.insertIndex].endTime
-                        : clipTimings[videoDrag.insertIndex].startTime) * zoom,
-                  }}
-                  className="absolute top-0.5 bottom-0.5 w-[3px] -ml-[1.5px] bg-[#3ea6ff] rounded-full shadow-[0_0_8px_rgba(62,166,255,0.8)] pointer-events-none z-40"
-                />
-              )}
             </div>
 
             {/* Multi-Layer Audio Tracks (A1 / A2 / A3+) — Audition-style Stacked Stereo L / R Frame */}
@@ -1515,12 +1849,12 @@ export function TimelinePanel({
                 laneState.muted ||
                 (anyLaneSolo && !laneState.solo);
 
-              // Compute clickable empty gaps between consecutive clips on this audio lane
+              // Compute clickable empty gaps (including leading gap) on this audio lane
               const laneGaps: Array<{ startTime: number; endTime: number; duration: number }> = [];
               let runningEnd = 0;
               for (let gi = 0; gi < laneTracks.length; gi++) {
                 const tr = laneTracks[gi];
-                if (gi > 0 && tr.startTime > runningEnd + 0.08) {
+                if (tr.startTime > runningEnd + 0.08) {
                   laneGaps.push({
                     startTime: runningEnd,
                     endTime: tr.startTime,
@@ -1556,6 +1890,7 @@ export function TimelinePanel({
                       const gapLeft = gap.startTime * zoom;
                       const gapWidth = Math.max(10, gap.duration * zoom);
                       const isGapSel =
+                        selectedGap?.kind === "audio" &&
                         selectedGap?.laneIdx === laneIdx &&
                         Math.abs(selectedGap.startTime - gap.startTime) < 0.05;
                       return (
@@ -1566,12 +1901,13 @@ export function TimelinePanel({
                             onSelect(null);
                             clearAudioSelection();
                             setSelectedGap({
+                              kind: "audio",
                               laneIdx,
                               startTime: gap.startTime,
                               endTime: gap.endTime,
                             });
                           }}
-                          title={`Empty gap (${gap.duration.toFixed(1)}s) — Click to select, then press Delete to close gap & join audio`}
+                          title={`Empty gap (${gap.duration.toFixed(1)}s) — Click to select, then press Delete / Backspace to close gap & join audio`}
                           style={{
                             left: gapLeft,
                             width: gapWidth,
@@ -1685,6 +2021,9 @@ export function TimelinePanel({
                             selectionRange={trackSel}
                             previewGainDb={trackSel ? pendingRangeGainDb : 0}
                             topOffsetPx={headerH}
+                            clipLeftPx={left}
+                            viewportLeftPx={viewport.left}
+                            viewportWidthPx={viewport.width}
                           />
 
                           {fiPct > 1 && (
@@ -1883,12 +2222,20 @@ export function TimelinePanel({
             })}
 
             {onAddAudioLane && (
-              <div className="h-7 border-b border-[#191d27] flex items-center px-3 text-[10px] text-[#555e73]">
+              <div
+                className={`h-7 border-b border-[#191d27] flex items-center px-3 text-[10px] transition-colors ${
+                  dragHoverAudioLane !== null && dragHoverAudioLane >= resolvedAudioLaneCount
+                    ? "bg-[#38bdf8]/18 text-[#7dd3fc] font-semibold ring-1 ring-inset ring-[#38bdf8]/60"
+                    : "text-[#555e73]"
+                }`}
+              >
                 <Music className="w-3 h-3 mr-1.5 opacity-60" />
                 <span>
-                  {audioViewMode === "spectral"
+                  {dragHoverAudioLane !== null && dragHoverAudioLane >= resolvedAudioLaneCount
+                    ? `Drop here to create new audio lane A${dragHoverAudioLane + 1}`
+                    : audioViewMode === "spectral"
                     ? "Pitch view (Audition 1.5 style): Low bass at bottom · High treble at top · Cyan line = vocal pitch"
-                    : "Stereo L/R frame: Drag waveform to select & adjust dB · Drag clip header to move lanes · Drag video clip to reorder with linked audio"}
+                    : `Stereo L/R frame: Drag clips left/right/up/down across tracks · Click empty gap + Del to join · ${cutShortcutKey.toUpperCase()} for Cut · Ctrl+C / Ctrl+V copy & paste`}
                 </span>
               </div>
             )}

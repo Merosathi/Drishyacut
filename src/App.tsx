@@ -227,6 +227,28 @@ export default function App() {
   const [rightPanelMode, setRightPanelMode] = useState<"inspector" | "effect-controls">("inspector");
   const [timelineTool, setTimelineTool] = useState<"select" | "razor">("select");
   const [linkedSelection, setLinkedSelection] = useState(true);
+  const [cutShortcutKey, setCutShortcutKey] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem("drishyacut_cut_key");
+      return saved && saved.length === 1 ? saved.toLowerCase() : "x";
+    } catch {
+      return "x";
+    }
+  });
+  const [cutKeyMode, setCutKeyMode] = useState<"razor" | "split">(() => {
+    try {
+      return localStorage.getItem("drishyacut_cut_mode") === "split" ? "split" : "razor";
+    } catch {
+      return "razor";
+    }
+  });
+  type ClipboardPayload =
+    | { kind: "clip"; clip: TimelineClip; linkedAudios: AudioTrackItem[] }
+    | { kind: "audio"; audio: AudioTrackItem; linkedClip: TimelineClip | null }
+    | { kind: "layer"; layer: LayerItem }
+    | { kind: "text"; text: TextOverlay };
+  const [hasClipboard, setHasClipboard] = useState(false);
+  const clipboardRef = useRef<ClipboardPayload | null>(null);
   const pwaInstall = usePWAInstall();
   const [renderVersion, setRenderVersion] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
@@ -1376,6 +1398,263 @@ export default function App() {
     [commitProject, showToast]
   );
 
+  // Ripple-delete an empty gap on the Video track so trailing clips (and linked audio) snap left
+  const handleRippleDeleteVideoGap = useCallback(
+    (gapStart: number, gapEnd: number) => {
+      const gapDur = gapEnd - gapStart;
+      if (gapDur <= 0.04) return;
+      commitProject((prev) => {
+        const timings = computeClipTimings(prev.clips);
+        const movedClipIds = new Set<string>();
+        const nextClips = timings.map((t) => {
+          if (t.startTime >= gapEnd - 0.05) {
+            movedClipIds.add(t.clip.id);
+            return {
+              ...t.clip,
+              startTime: Math.max(0, Number((t.startTime - gapDur).toFixed(2))),
+            };
+          }
+          return {
+            ...t.clip,
+            startTime: Number(t.startTime.toFixed(2)),
+          };
+        });
+        const nextAudios = linkedSelection
+          ? prev.audioTracks.map((a) =>
+              a.linkedClipId && movedClipIds.has(a.linkedClipId)
+                ? {
+                    ...a,
+                    startTime: Math.max(0, Number((a.startTime - gapDur).toFixed(2))),
+                  }
+                : a
+            )
+          : prev.audioTracks;
+        return { ...prev, clips: nextClips, audioTracks: nextAudios };
+      });
+      showToast(`Closed ${gapDur.toFixed(1)}s gap & joined clips`);
+    },
+    [commitProject, linkedSelection, showToast]
+  );
+
+  // Free horizontal drag of a video clip (preserving gaps on all other clips & moving linked audio)
+  const handleUpdateClipTiming = useCallback(
+    (clipId: string, newStartTime: number, newDuration: number) => {
+      commitProjectContinuous((prev) => {
+        const timings = computeClipTimings(prev.clips);
+        const targetTiming = timings.find((t) => t.clip.id === clipId);
+        if (!targetTiming) return prev;
+        const clampedStart = Math.max(0, Number(newStartTime.toFixed(2)));
+        const deltaStart = clampedStart - targetTiming.startTime;
+        const nextClips = timings
+          .map((t) =>
+            t.clip.id === clipId
+              ? { ...t.clip, startTime: clampedStart, duration: Math.max(0.5, newDuration) }
+              : { ...t.clip, startTime: Number(t.startTime.toFixed(2)) }
+          )
+          .sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+        const nextAudios =
+          linkedSelection && Math.abs(deltaStart) > 0.001
+            ? prev.audioTracks.map((a) =>
+                a.linkedClipId === clipId
+                  ? { ...a, startTime: Math.max(0, Number((a.startTime + deltaStart).toFixed(2))) }
+                  : a
+              )
+            : prev.audioTracks;
+        return { ...prev, clips: nextClips, audioTracks: nextAudios };
+      }, `clip-move:${clipId}`);
+    },
+    [commitProjectContinuous, linkedSelection]
+  );
+
+  // Free horizontal & vertical drag of an audio clip (auto-creates new lane A3/A4+ if needed)
+  const handleUpdateAudioTiming = useCallback(
+    (id: string, startTime: number, duration: number, trackIndex?: number) => {
+      commitProjectContinuous((prev) => {
+        const target = prev.audioTracks.find((a) => a.id === id);
+        if (!target) return prev;
+        const nextStart = Math.max(0, Number(startTime.toFixed(2)));
+        const deltaStart = nextStart - target.startTime;
+        const nextLane =
+          trackIndex !== undefined ? Math.max(0, trackIndex) : Math.max(0, target.trackIndex ?? 0);
+        const nextLaneCount = Math.max(2, prev.audioLaneCount ?? 2, nextLane + 1);
+        const nextLaneStates = [...(prev.audioLaneStates || [])];
+        while (nextLaneStates.length < nextLaneCount) {
+          nextLaneStates.push({ muted: false, solo: false, locked: false });
+        }
+        const nextAudios = prev.audioTracks.map((a) =>
+          a.id === id ? { ...a, startTime: nextStart, duration, trackIndex: nextLane } : a
+        );
+        let nextClips = prev.clips;
+        if (linkedSelection && target.linkedClipId && Math.abs(deltaStart) > 0.001) {
+          const timings = computeClipTimings(prev.clips);
+          nextClips = timings
+            .map((t) =>
+              t.clip.id === target.linkedClipId
+                ? { ...t.clip, startTime: Math.max(0, Number((t.startTime + deltaStart).toFixed(2))) }
+                : { ...t.clip, startTime: Number(t.startTime.toFixed(2)) }
+            )
+            .sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+        }
+        return {
+          ...prev,
+          clips: nextClips,
+          audioTracks: nextAudios,
+          audioLaneCount: nextLaneCount,
+          audioLaneStates: nextLaneStates,
+        };
+      }, `audio-move:${id}`);
+    },
+    [commitProjectContinuous, linkedSelection]
+  );
+
+  // Move a Video clip UP onto the Overlay / Layer track (leaves a clean gap on Video track)
+  const handleMoveClipToLayer = useCallback(
+    (clipId: string, startTime: number) => {
+      let createdLayerId: string | null = null;
+      commitProject((prev) => {
+        const timings = computeClipTimings(prev.clips);
+        const target = timings.find((t) => t.clip.id === clipId);
+        if (!target) return prev;
+        const c = target.clip;
+        const layerId = uid("layer");
+        createdLayerId = layerId;
+        const newLayer: LayerItem = {
+          id: layerId,
+          assetId: c.assetId,
+          type: c.type,
+          name: c.name,
+          url: c.url,
+          startTime: Math.max(0, Number(startTime.toFixed(2))),
+          duration: c.duration,
+          trimStart: c.trimStart || 0,
+          sourceDuration: c.sourceDuration || c.duration,
+          x: c.posX ?? 0.5,
+          y: c.posY ?? 0.5,
+          scale: Math.max(0.1, Math.min(3.0, (c.scale ?? 100) / 100)),
+          rotation: c.rotation ?? 0,
+          opacity: c.opacity ?? 100,
+          borderRadius: 0,
+          shadow: false,
+          flipH: Boolean(c.flipH),
+          flipV: Boolean(c.flipV),
+          blendMode: c.blendMode || "source-over",
+          filter: c.filter || "original",
+          adjustments: { ...c.adjustments },
+          bgRemoval: { ...c.bgRemoval },
+          visible: true,
+          locked: false,
+        };
+        const remainingClips = timings
+          .filter((t) => t.clip.id !== clipId)
+          .map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) }));
+        const nextAudios = prev.audioTracks.map((a) =>
+          a.linkedClipId === clipId ? { ...a, linkedClipId: undefined } : a
+        );
+        return {
+          ...prev,
+          clips: remainingClips,
+          layers: [...prev.layers, newLayer],
+          audioTracks: nextAudios,
+        };
+      });
+      if (createdLayerId) {
+        setSelected({ kind: "layer", id: createdLayerId });
+        showToast("Moved clip to Layer track");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  // Move a Layer item DOWN onto the Video track at the dropped timestamp
+  const handleMoveLayerToVideo = useCallback(
+    (layerId: string, startTime: number) => {
+      let createdClipId: string | null = null;
+      commitProject((prev) => {
+        const layer = prev.layers.find((l) => l.id === layerId);
+        if (!layer) return prev;
+        const timings = computeClipTimings(prev.clips);
+        const clipId = uid("clip");
+        createdClipId = clipId;
+        const newClip: TimelineClip = {
+          id: clipId,
+          assetId: layer.assetId,
+          type: layer.type,
+          name: layer.name,
+          url: layer.url,
+          startTime: Math.max(0, Number(startTime.toFixed(2))),
+          duration: layer.duration,
+          trimStart: layer.trimStart || 0,
+          sourceDuration: layer.sourceDuration || layer.duration,
+          fit: "cover",
+          motion: "static",
+          photoTemplate: "full-bleed",
+          filter: layer.filter || "original",
+          adjustments: { ...layer.adjustments },
+          effects: [],
+          bgRemoval: { ...layer.bgRemoval },
+          scale: Math.round((layer.scale ?? 1) * 100),
+          posX: layer.x ?? 0.5,
+          posY: layer.y ?? 0.5,
+          rotation: layer.rotation ?? 0,
+          flipH: layer.flipH,
+          flipV: layer.flipV,
+          blendMode: layer.blendMode,
+          opacity: layer.opacity ?? 100,
+          speed: 1,
+          muted: false,
+          volume: 100,
+          transitionOut: { type: "none", duration: 0.5 },
+        };
+        const nextClips = [
+          ...timings.map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) })),
+          newClip,
+        ].sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+        return {
+          ...prev,
+          clips: nextClips,
+          layers: prev.layers.filter((l) => l.id !== layerId),
+        };
+      });
+      if (createdClipId) {
+        setSelected({ kind: "clip", id: createdClipId });
+        showToast("Moved layer to Video track");
+      }
+    },
+    [commitProject, showToast]
+  );
+
+  const handleChangeCutShortcutKey = useCallback(
+    (key: string) => {
+      const normalized = key.trim().toLowerCase().slice(0, 1);
+      if (!normalized || !/^[a-z0-9]$/.test(normalized)) return;
+      setCutShortcutKey(normalized);
+      try {
+        localStorage.setItem("drishyacut_cut_key", normalized);
+      } catch {
+        // ignore storage errors
+      }
+      showToast(`Cut shortcut set to "${normalized.toUpperCase()}"`);
+    },
+    [showToast]
+  );
+
+  const handleChangeCutKeyMode = useCallback(
+    (mode: "razor" | "split") => {
+      setCutKeyMode(mode);
+      try {
+        localStorage.setItem("drishyacut_cut_mode", mode);
+      } catch {
+        // ignore storage errors
+      }
+      showToast(
+        mode === "razor"
+          ? `Key "${cutShortcutKey.toUpperCase()}" toggles Razor Cut tool`
+          : `Key "${cutShortcutKey.toUpperCase()}" splits at playhead`
+      );
+    },
+    [cutShortcutKey, showToast]
+  );
+
   const handleZoomLayer = useCallback(
     (id: string, delta: number) => {
       commitProjectContinuous(
@@ -1511,7 +1790,11 @@ export default function App() {
       let splitAudioCount = 0;
 
       commitProject((prev) => {
-        let nextClips = prev.clips;
+        const timingsNow = computeClipTimings(prev.clips);
+        let nextClips: TimelineClip[] = timingsNow.map((t) => ({
+          ...t.clip,
+          startTime: Number(t.startTime.toFixed(2)),
+        }));
         let firstClipId: string | null = null;
         let secondClipId: string | null = null;
         let splitClipRefId: string | null = null;
@@ -1521,12 +1804,14 @@ export default function App() {
           const splitOffset = cutTime - activeClip.startTime;
           const firstPart: TimelineClip = {
             ...activeClip.clip,
+            startTime: Number(activeClip.startTime.toFixed(2)),
             duration: Number(splitOffset.toFixed(2)),
             transitionOut: { type: "none", duration: 0.5 },
           };
           const secondPart: TimelineClip = {
             ...activeClip.clip,
             id: uid("clip"),
+            startTime: Number(cutTime.toFixed(2)),
             duration: Number((activeClip.clip.duration - splitOffset).toFixed(2)),
             trimStart:
               activeClip.clip.type === "video"
@@ -1535,9 +1820,9 @@ export default function App() {
           };
           firstClipId = firstPart.id;
           secondClipId = secondPart.id;
-          const idx = prev.clips.findIndex((c) => c.id === activeClip.clip.id);
+          const idx = nextClips.findIndex((c) => c.id === activeClip.clip.id);
           if (idx >= 0) {
-            nextClips = [...prev.clips];
+            nextClips = [...nextClips];
             nextClips.splice(idx, 1, firstPart, secondPart);
             splitClipCount = 1;
             nextSelected = { kind: "clip", id: secondPart.id };
@@ -1668,76 +1953,232 @@ export default function App() {
     if (!selected) return;
     if (selected.kind === "clip") {
       commitProject((prev) => {
-        const nextClips = prev.clips.filter((c) => c.id !== selected.id);
-        const filteredAudios = linkedSelection
+        // Snapshot exact startTimes so deleting a clip leaves an empty gap (NO auto-ripple!)
+        const timings = computeClipTimings(prev.clips);
+        const nextClips = timings
+          .filter((t) => t.clip.id !== selected.id)
+          .map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) }));
+        const nextAudios = linkedSelection
           ? prev.audioTracks.filter((a) => a.linkedClipId !== selected.id)
-          : prev.audioTracks;
+          : prev.audioTracks.map((a) =>
+              a.linkedClipId === selected.id ? { ...a, linkedClipId: undefined } : a
+            );
         return {
           ...prev,
           clips: nextClips,
-          audioTracks: linkedSelection
-            ? syncLinkedAudioToClips(prev.clips, nextClips, filteredAudios)
-            : filteredAudios,
+          audioTracks: nextAudios,
         };
       });
+      showToast("Deleted — click the gap & press Delete to join");
     } else if (selected.kind === "layer") {
       commitProject((prev) => ({ ...prev, layers: prev.layers.filter((l) => l.id !== selected.id) }));
     } else if (selected.kind === "text") {
       commitProject((prev) => ({ ...prev, texts: prev.texts.filter((t) => t.id !== selected.id) }));
     } else if (selected.kind === "audio") {
-      let autoJoined = false;
       commitProject((prev) => {
         const target = prev.audioTracks.find((a) => a.id === selected.id);
         const dropClipId = linkedSelection && target?.linkedClipId ? target.linkedClipId : null;
-        let remainingAudios = prev.audioTracks.filter((a) => a.id !== selected.id);
-
-        // Auto ripple-close gap on the same lane when deleting a middle/front audio clip
-        if (target) {
-          const laneIdx = Math.max(0, target.trackIndex ?? 0);
-          const sameLane = remainingAudios
-            .filter((a) => Math.max(0, a.trackIndex ?? 0) === laneIdx)
-            .sort((a, b) => a.startTime - b.startTime);
-          const prevNeighbor = [...sameLane]
-            .reverse()
-            .find((a) => a.startTime + a.duration <= target.startTime + 0.12);
-          const nextNeighbor = sameLane.find(
-            (a) => a.startTime >= target.startTime + target.duration - 0.12
-          );
-
-          if (prevNeighbor && nextNeighbor) {
-            const snapLeft = nextNeighbor.startTime - (prevNeighbor.startTime + prevNeighbor.duration);
-            if (snapLeft > 0.05) {
-              autoJoined = true;
-              remainingAudios = remainingAudios.map((a) =>
-                Math.max(0, a.trackIndex ?? 0) === laneIdx && a.startTime >= nextNeighbor.startTime - 0.05
-                  ? { ...a, startTime: Math.max(0, Number((a.startTime - snapLeft).toFixed(2))) }
-                  : a
-              );
-            }
-          }
-        }
-
-        const nextClips = dropClipId ? prev.clips.filter((c) => c.id !== dropClipId) : prev.clips;
+        // NO auto-ripple: leave empty gap where the deleted clip was
+        const remainingAudios = prev.audioTracks.filter((a) => a.id !== selected.id);
+        const timings = computeClipTimings(prev.clips);
+        const nextClips = dropClipId
+          ? timings
+              .filter((t) => t.clip.id !== dropClipId)
+              .map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) }))
+          : prev.clips;
         return {
           ...prev,
-          audioTracks:
-            dropClipId && linkedSelection
-              ? syncLinkedAudioToClips(prev.clips, nextClips, remainingAudios)
-              : remainingAudios,
+          audioTracks: remainingAudios,
           clips: nextClips,
         };
       });
-      if (autoJoined) showToast("Deleted audio & joined surrounding clips");
+      showToast("Deleted — click the gap & press Delete to join");
     } else if (selected.kind === "transition") {
       handleUpdateClip(selected.clipId, { transitionOut: { type: "none", duration: 0.5 } });
     }
     setSelected(null);
-  }, [selected, linkedSelection, commitProject, handleUpdateClip, syncLinkedAudioToClips, showToast]);
+  }, [selected, linkedSelection, commitProject, handleUpdateClip, showToast]);
+
+  const handleCopySelected = useCallback(() => {
+    if (!selected || selected.kind === "transition") return;
+    const cur = projectRef.current;
+    if (selected.kind === "clip") {
+      const clip = cur.clips.find((c) => c.id === selected.id);
+      if (!clip) return;
+      const linkedAudios = linkedSelection
+        ? cur.audioTracks.filter((a) => a.linkedClipId === clip.id).map((a) => ({ ...a }))
+        : [];
+      clipboardRef.current = { kind: "clip", clip: { ...clip }, linkedAudios };
+      setHasClipboard(true);
+      showToast(linkedAudios.length > 0 ? "Copied video & linked audio" : "Copied video clip");
+    } else if (selected.kind === "audio") {
+      const audio = cur.audioTracks.find((a) => a.id === selected.id);
+      if (!audio) return;
+      const linkedClip =
+        linkedSelection && audio.linkedClipId
+          ? cur.clips.find((c) => c.id === audio.linkedClipId) || null
+          : null;
+      clipboardRef.current = {
+        kind: "audio",
+        audio: { ...audio },
+        linkedClip: linkedClip ? { ...linkedClip } : null,
+      };
+      setHasClipboard(true);
+      showToast(linkedClip ? "Copied audio & linked video" : "Copied audio clip");
+    } else if (selected.kind === "layer") {
+      const layer = cur.layers.find((l) => l.id === selected.id);
+      if (!layer) return;
+      clipboardRef.current = { kind: "layer", layer: { ...layer } };
+      setHasClipboard(true);
+      showToast("Copied layer");
+    } else if (selected.kind === "text") {
+      const text = cur.texts.find((t) => t.id === selected.id);
+      if (!text) return;
+      clipboardRef.current = { kind: "text", text: { ...text } };
+      setHasClipboard(true);
+      showToast("Copied text");
+    }
+  }, [selected, linkedSelection, showToast]);
+
+  const handlePasteClipboard = useCallback(() => {
+    const payload = clipboardRef.current;
+    if (!payload) {
+      showToast("Nothing copied yet — select a clip and press Ctrl+C");
+      return;
+    }
+    const pasteAt = Math.max(0, Number(currentTime.toFixed(2)));
+    let nextSelected: SelectedItem = null;
+
+    commitProject((prev) => {
+      if (payload.kind === "clip") {
+        const timings = computeClipTimings(prev.clips);
+        const newClipId = uid("clip");
+        const newClip: TimelineClip = {
+          ...payload.clip,
+          id: newClipId,
+          startTime: pasteAt,
+          transitionOut: { type: "none", duration: 0.5 },
+        };
+        const nextClips = [
+          ...timings.map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) })),
+          newClip,
+        ].sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+
+        const addedAudios: AudioTrackItem[] = [];
+        let maxLane = Math.max(2, prev.audioLaneCount ?? 2);
+        const existingAudios = [...prev.audioTracks];
+        for (const srcA of payload.linkedAudios) {
+          const preferredLane = Math.max(0, srcA.trackIndex ?? 0);
+          const collides = existingAudios.some(
+            (ea) =>
+              Math.max(0, ea.trackIndex ?? 0) === preferredLane &&
+              ea.startTime < pasteAt + srcA.duration - 0.05 &&
+              ea.startTime + ea.duration > pasteAt + 0.05
+          );
+          const targetLane = collides
+            ? findFreeAudioLane([...existingAudios, ...addedAudios], pasteAt, srcA.duration)
+            : preferredLane;
+          maxLane = Math.max(maxLane, targetLane + 1);
+          const pastedAudio: AudioTrackItem = {
+            ...srcA,
+            id: uid("track"),
+            startTime: pasteAt,
+            trackIndex: targetLane,
+            linkedClipId: newClipId,
+          };
+          addedAudios.push(pastedAudio);
+        }
+        const nextStates = [...(prev.audioLaneStates || [])];
+        while (nextStates.length < maxLane) {
+          nextStates.push({ muted: false, solo: false, locked: false });
+        }
+        nextSelected = { kind: "clip", id: newClipId };
+        return {
+          ...prev,
+          clips: nextClips,
+          audioTracks: [...prev.audioTracks, ...addedAudios],
+          audioLaneCount: maxLane,
+          audioLaneStates: nextStates,
+        };
+      }
+
+      if (payload.kind === "audio") {
+        const preferredLane = Math.max(0, payload.audio.trackIndex ?? 0);
+        const collides = prev.audioTracks.some(
+          (ea) =>
+            Math.max(0, ea.trackIndex ?? 0) === preferredLane &&
+            ea.startTime < pasteAt + payload.audio.duration - 0.05 &&
+            ea.startTime + ea.duration > pasteAt + 0.05
+        );
+        const targetLane = collides
+          ? findFreeAudioLane(prev.audioTracks, pasteAt, payload.audio.duration)
+          : preferredLane;
+        const maxLane = Math.max(2, prev.audioLaneCount ?? 2, targetLane + 1);
+        const nextStates = [...(prev.audioLaneStates || [])];
+        while (nextStates.length < maxLane) {
+          nextStates.push({ muted: false, solo: false, locked: false });
+        }
+
+        let nextClips = prev.clips;
+        let newLinkedClipId: string | undefined = undefined;
+        if (payload.linkedClip) {
+          const timings = computeClipTimings(prev.clips);
+          newLinkedClipId = uid("clip");
+          const pastedClip: TimelineClip = {
+            ...payload.linkedClip,
+            id: newLinkedClipId,
+            startTime: pasteAt,
+            transitionOut: { type: "none", duration: 0.5 },
+          };
+          nextClips = [
+            ...timings.map((t) => ({ ...t.clip, startTime: Number(t.startTime.toFixed(2)) })),
+            pastedClip,
+          ].sort((a, b) => (a.startTime ?? 0) - (b.startTime ?? 0));
+        }
+
+        const newAudioId = uid("track");
+        const pastedAudio: AudioTrackItem = {
+          ...payload.audio,
+          id: newAudioId,
+          startTime: pasteAt,
+          trackIndex: targetLane,
+          linkedClipId: newLinkedClipId,
+        };
+        nextSelected = { kind: "audio", id: newAudioId };
+        return {
+          ...prev,
+          clips: nextClips,
+          audioTracks: [...prev.audioTracks, pastedAudio],
+          audioLaneCount: maxLane,
+          audioLaneStates: nextStates,
+        };
+      }
+
+      if (payload.kind === "layer") {
+        const newLayerId = uid("layer");
+        nextSelected = { kind: "layer", id: newLayerId };
+        return {
+          ...prev,
+          layers: [...prev.layers, { ...payload.layer, id: newLayerId, startTime: pasteAt }],
+        };
+      }
+
+      const newTextId = uid("text");
+      nextSelected = { kind: "text", id: newTextId };
+      return {
+        ...prev,
+        texts: [...prev.texts, { ...payload.text, id: newTextId, startTime: pasteAt }],
+      };
+    });
+
+    if (nextSelected) setSelected(nextSelected);
+    showToast(`Pasted at ${pasteAt.toFixed(1)}s`);
+  }, [currentTime, commitProject, showToast]);
 
   const handleDuplicateClip = useCallback((id: string) => {
     const clip = project.clips.find((c) => c.id === id);
     if (!clip) return;
-    const dup: TimelineClip = { ...clip, id: uid("clip") };
+    const dup: TimelineClip = { ...clip, id: uid("clip"), startTime: undefined };
     commitProject((prev) => {
       const idx = prev.clips.findIndex((c) => c.id === id);
       const copy = [...prev.clips];
@@ -1777,7 +2218,8 @@ export default function App() {
     if (selected.kind === "clip") handleDuplicateClip(selected.id);
     else if (selected.kind === "layer") handleDuplicateLayer(selected.id);
     else if (selected.kind === "text") handleDuplicateText(selected.id);
-  }, [selected, handleDuplicateClip, handleDuplicateLayer, handleDuplicateText]);
+    else if (selected.kind === "audio") handleDuplicateAudio(selected.id);
+  }, [selected, handleDuplicateClip, handleDuplicateLayer, handleDuplicateText, handleDuplicateAudio]);
 
   const handleMoveClipOrder = (clipId: string, direction: -1 | 1) => {
     commitProject((prev) => {
@@ -1942,6 +2384,20 @@ export default function App() {
         handleDuplicateSelected();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && !isTextInput) {
+        if (selected && selected.kind !== "transition") {
+          e.preventDefault();
+          handleCopySelected();
+          return;
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && !isTextInput) {
+        if (clipboardRef.current) {
+          e.preventDefault();
+          handlePasteClipboard();
+          return;
+        }
+      }
       if (isTyping) return;
 
       const key = e.key.toLowerCase();
@@ -1953,10 +2409,21 @@ export default function App() {
       if (e.code === "Space") {
         e.preventDefault();
         handleTogglePlay();
-      } else if (key === "c" && !e.ctrlKey && !e.metaKey) {
+      } else if (key === cutShortcutKey.toLowerCase() && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        setTimelineTool("razor");
-        showToast("Razor Cut tool active — click video or audio to split both (V to exit)");
+        if (cutKeyMode === "split") {
+          handleSplitAtPlayhead();
+        } else {
+          setTimelineTool((cur) => {
+            const next = cur === "razor" ? "select" : "razor";
+            showToast(
+              next === "razor"
+                ? `Cut tool active (${cutShortcutKey.toUpperCase()}) — click video or audio to split`
+                : "Select tool active"
+            );
+            return next;
+          });
+        }
       } else if ((key === "v" && !e.ctrlKey && !e.metaKey) || e.key === "Escape") {
         if (timelineTool === "razor") {
           e.preventDefault();
@@ -2011,6 +2478,9 @@ export default function App() {
     currentTime,
     isPlaying,
     timelineTool,
+    selected,
+    cutShortcutKey,
+    cutKeyMode,
     handleUndo,
     handleRedo,
     handleTogglePlay,
@@ -2021,6 +2491,8 @@ export default function App() {
     handleZoomTimeline,
     handleDuplicateSelected,
     handleDeleteSelected,
+    handleCopySelected,
+    handlePasteClipboard,
     handleSeek,
     showToast,
   ]);
@@ -2222,9 +2694,7 @@ export default function App() {
         onResizeClipDuration={(id, newDuration) => handleUpdateClip(id, { duration: newDuration })}
         onUpdateLayerTiming={(id, startTime, duration) => handleUpdateLayer(id, { startTime, duration })}
         onUpdateTextTiming={(id, startTime, duration) => handleUpdateText(id, { startTime, duration })}
-        onUpdateAudioTiming={(id, startTime, duration, trackIndex) =>
-          handleUpdateAudio(id, trackIndex !== undefined ? { startTime, duration, trackIndex } : { startTime, duration })
-        }
+        onUpdateAudioTiming={handleUpdateAudioTiming}
         onAddAudioLane={handleAddAudioLane}
         onToggleAudioLaneState={handleToggleAudioLaneState}
         onToggleTrackControl={handleToggleTrackControl}
@@ -2245,6 +2715,17 @@ export default function App() {
         onDeleteAudioRange={handleDeleteAudioRange}
         onFadeAudioRange={handleFadeAudioRange}
         onRippleDeleteAudioGap={handleRippleDeleteAudioGap}
+        onRippleDeleteVideoGap={handleRippleDeleteVideoGap}
+        onUpdateClipTiming={handleUpdateClipTiming}
+        onMoveClipToLayer={handleMoveClipToLayer}
+        onMoveLayerToVideo={handleMoveLayerToVideo}
+        onCopySelected={handleCopySelected}
+        onPasteClipboard={handlePasteClipboard}
+        hasClipboard={hasClipboard}
+        cutShortcutKey={cutShortcutKey}
+        onChangeCutShortcutKey={handleChangeCutShortcutKey}
+        cutKeyMode={cutKeyMode}
+        onChangeCutKeyMode={handleChangeCutKeyMode}
         isPlaying={isPlaying}
         getAudioLevels={getAudioLevels}
       />
@@ -2287,6 +2768,7 @@ export default function App() {
       <ShortcutsModal
         isOpen={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+        cutShortcutKey={cutShortcutKey}
       />
 
       <InstallAppModal

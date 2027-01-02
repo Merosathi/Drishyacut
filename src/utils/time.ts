@@ -34,15 +34,28 @@ export function computeClipTimings(clips: TimelineClip[]): ComputedClipTiming[] 
 
   for (let i = 0; i < clips.length; i++) {
     const clip = clips[i];
-    const startTime = cursor;
+    const hasExplicitStart =
+      typeof clip.startTime === "number" && Number.isFinite(clip.startTime);
+    const startTime = hasExplicitStart ? Math.max(0, clip.startTime!) : cursor;
     const endTime = startTime + Math.max(0.5, clip.duration);
 
     const hasNext = i < clips.length - 1;
+    const nextClip = hasNext ? clips[i + 1] : null;
+    const nextHasGap =
+      Boolean(
+        nextClip &&
+          typeof nextClip.startTime === "number" &&
+          Number.isFinite(nextClip.startTime) &&
+          nextClip.startTime > endTime + 0.05
+      );
     const rawTransDur =
-      hasNext && clip.transitionOut.type !== "none" ? Math.max(0, clip.transitionOut.duration) : 0;
-    const maxAllowed = hasNext
-      ? Math.min(clip.duration * 0.45, clips[i + 1].duration * 0.45)
-      : 0;
+      hasNext && !nextHasGap && clip.transitionOut.type !== "none"
+        ? Math.max(0, clip.transitionOut.duration)
+        : 0;
+    const maxAllowed =
+      hasNext && !nextHasGap
+        ? Math.min(clip.duration * 0.45, clips[i + 1].duration * 0.45)
+        : 0;
     const transitionOutDuration = Math.min(rawTransDur, maxAllowed);
     const transitionOutStart = endTime - transitionOutDuration;
 

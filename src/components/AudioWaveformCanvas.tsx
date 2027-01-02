@@ -109,13 +109,16 @@ interface AudioWaveformCanvasProps {
   selectionRange?: AudioSelectionRange | null;
   previewGainDb?: number;
   topOffsetPx?: number;
+  clipLeftPx?: number;
+  viewportLeftPx?: number;
+  viewportWidthPx?: number;
 }
 
 /**
  * Dual-mode audio visualizer:
  * - "waveform" (timeline): Adobe Audition-style stacked Stereo L / R frame (#080b12 bg,
- *   centered bidirectional steel-blue peaks, subtle -6/-12/-24 dB guides, [L]/[R] badges,
- *   inverted icy selection highlight, and live zoomable PCM peaks).
+ *   centered bidirectional steel-blue peaks, subtle -6/-12/-24 dB guides, crisp HTML [L]/[R] badges,
+ *   inverted icy selection highlight, and viewport-virtualized 1:1 live PCM peaks for ANY clip length).
  * - "spectral" (timeline): Adobe Audition 1.5 spectral frequency/pitch heatmap + vocal contour.
  */
 export function AudioWaveformCanvas({
@@ -136,6 +139,9 @@ export function AudioWaveformCanvas({
   selectionRange = null,
   previewGainDb = 0,
   topOffsetPx = 0,
+  clipLeftPx = 0,
+  viewportLeftPx,
+  viewportWidthPx,
 }: AudioWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -181,18 +187,48 @@ export function AudioWaveformCanvas({
     };
   }, [viewMode, audioUrl]);
 
+  // Compute visible horizontal slice of the clip inside the timeline scroll viewport (with overscan)
+  const fullWidthPx = Math.max(24, Math.round(widthPx));
+  const useVirtualized =
+    variant === "timeline" &&
+    typeof viewportLeftPx === "number" &&
+    typeof viewportWidthPx === "number" &&
+    viewportWidthPx > 0;
+  const overscan = 240;
+  const sliceStartPx = useVirtualized
+    ? Math.max(0, Math.min(fullWidthPx - 1, Math.floor(viewportLeftPx - clipLeftPx - overscan)))
+    : 0;
+  const sliceEndPx = useVirtualized
+    ? Math.max(
+        sliceStartPx + 1,
+        Math.min(fullWidthPx, Math.ceil(viewportLeftPx - clipLeftPx + viewportWidthPx + overscan))
+      )
+    : Math.min(fullWidthPx, 4096);
+  const renderWidthPx = Math.max(1, Math.min(2800, sliceEndPx - sliceStartPx));
+  const actualSliceEndPx = useVirtualized
+    ? Math.min(fullWidthPx, sliceStartPx + renderWidthPx)
+    : fullWidthPx;
+  const sliceStartFrac = fullWidthPx > 0 ? sliceStartPx / fullWidthPx : 0;
+  const sliceEndFrac = fullWidthPx > 0 ? actualSliceEndPx / fullWidthPx : 1;
+
+  // Sticky badge X inside clip so [L]/[R] badges stay visible & unstretched
+  const badgeLeftPx =
+    variant === "timeline" && useVirtualized
+      ? Math.max(5, Math.min(fullWidthPx - 22, Math.round(viewportLeftPx - clipLeftPx + 5)))
+      : 5;
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const w = Math.max(24, Math.min(4096, Math.round(widthPx)));
+    const w = variant === "timeline" ? renderWidthPx : Math.max(24, Math.min(4096, Math.round(widthPx)));
     const h = Math.max(16, Math.round(heightPx));
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-    canvas.width = Math.floor(w * dpr);
-    canvas.height = Math.floor(h * dpr);
+    canvas.width = Math.max(1, Math.floor(w * dpr));
+    canvas.height = Math.max(1, Math.floor(h * dpr));
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     // ── MODE 1: Adobe Audition 1.5 Spectral Pitch Heatmap on Timeline ──
@@ -205,12 +241,14 @@ export function AudioWaveformCanvas({
 
       if (spectral && spectral.columns > 0 && spectral.rows > 0) {
         const srcDur = Math.max(0.1, sourceDurationSec || spectral.duration || durationSec || 1);
-        const startFrac = Math.max(0, Math.min(0.99, trimStartSec / srcDur));
-        const spanFrac = Math.max(0.01, Math.min(1 - startFrac, (durationSec || srcDur) / srcDur));
+        const clipStartFrac = Math.max(0, Math.min(0.99, trimStartSec / srcDur));
+        const clipSpanFrac = Math.max(0.01, Math.min(1 - clipStartFrac, (durationSec || srcDur) / srcDur));
+        const startFrac = clipStartFrac + sliceStartFrac * clipSpanFrac;
+        const endFrac = clipStartFrac + sliceEndFrac * clipSpanFrac;
         const startCol = Math.floor(startFrac * spectral.columns);
         const endCol = Math.max(
           startCol + 1,
-          Math.min(spectral.columns, Math.ceil((startFrac + spanFrac) * spectral.columns))
+          Math.min(spectral.columns, Math.ceil(endFrac * spectral.columns))
         );
         const visibleCols = Math.max(1, endCol - startCol);
 
@@ -277,9 +315,12 @@ export function AudioWaveformCanvas({
           waveform && waveform.length > 0
             ? waveform
             : [0.2, 0.4, 0.55, 0.35, 0.6, 0.45, 0.3];
-        const barW = Math.max(1, w / Math.max(1, src.length));
-        for (let i = 0; i < src.length; i++) {
-          const val = Math.max(0.05, Math.min(1, src[i] * (volume / 100)));
+        const sIdx = Math.floor(sliceStartFrac * (src.length - 1));
+        const eIdx = Math.max(sIdx + 1, Math.ceil(sliceEndFrac * (src.length - 1)));
+        const count = Math.max(1, eIdx - sIdx);
+        const barW = Math.max(1, w / count);
+        for (let i = 0; i < count; i++) {
+          const val = Math.max(0.05, Math.min(1, src[sIdx + i] * (volume / 100)));
           const [cr, cg, cb] = auditionHeatColor(val);
           ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
           const bh = Math.max(2, val * areaH * 0.9);
@@ -289,13 +330,17 @@ export function AudioWaveformCanvas({
 
       // Selection overlay in spectral mode
       if (selectionRange && selectionRange.endFrac > selectionRange.startFrac) {
-        const sx1 = Math.max(0, selectionRange.startFrac * w);
-        const sx2 = Math.min(w, selectionRange.endFrac * w);
-        ctx.fillStyle = "rgba(220,234,247,0.22)";
-        ctx.fillRect(sx1, yStart, Math.max(1, sx2 - sx1), areaH);
-        ctx.fillStyle = "#3ea6ff";
-        ctx.fillRect(sx1, yStart, 1.5, areaH);
-        ctx.fillRect(Math.max(0, sx2 - 1.5), yStart, 1.5, areaH);
+        const sx1 = selectionRange.startFrac * fullWidthPx - sliceStartPx;
+        const sx2 = selectionRange.endFrac * fullWidthPx - sliceStartPx;
+        if (sx2 > 0 && sx1 < w) {
+          const cx1 = Math.max(0, sx1);
+          const cx2 = Math.min(w, sx2);
+          ctx.fillStyle = "rgba(220,234,247,0.22)";
+          ctx.fillRect(cx1, yStart, Math.max(1, cx2 - cx1), areaH);
+          ctx.fillStyle = "#3ea6ff";
+          if (sx1 >= 0 && sx1 <= w) ctx.fillRect(sx1, yStart, 1.5, areaH);
+          if (sx2 >= 0 && sx2 <= w) ctx.fillRect(Math.max(0, sx2 - 1.5), yStart, 1.5, areaH);
+        }
       }
       return;
     }
@@ -304,7 +349,7 @@ export function AudioWaveformCanvas({
     const volScale = Math.max(0.06, Math.min(1.6, volume / 100));
     const previewMult = Math.pow(10, previewGainDb / 20);
 
-    // ── MODE 2: Stacked Stereo L / R Audition Frame on Timeline (matches Screenshot 2) ──
+    // ── MODE 2: Stacked Stereo L / R Audition Frame on Timeline (viewport-virtualized, 1:1 crisp) ──
     if (variant === "timeline") {
       const yStart = Math.max(0, Math.min(h - 16, topOffsetPx));
       const areaH = Math.max(16, h - yStart);
@@ -314,17 +359,21 @@ export function AudioWaveformCanvas({
       ctx.fillStyle = "#080b12";
       ctx.fillRect(0, 0, w, h);
 
-      // Compute selection band pixel bounds
+      // Compute selection band pixel bounds relative to this visible slice
       const hasSel =
         Boolean(selectionRange) &&
         selectionRange !== null &&
         selectionRange.endFrac > selectionRange.startFrac + 0.0005;
-      const selX1 = hasSel && selectionRange ? Math.max(0, selectionRange.startFrac * w) : -1;
-      const selX2 = hasSel && selectionRange ? Math.min(w, selectionRange.endFrac * w) : -1;
+      const absSelX1 = hasSel && selectionRange ? selectionRange.startFrac * fullWidthPx : -1;
+      const absSelX2 = hasSel && selectionRange ? selectionRange.endFrac * fullWidthPx : -1;
+      const selX1 = absSelX1 - sliceStartPx;
+      const selX2 = absSelX2 - sliceStartPx;
 
-      if (hasSel && selX2 > selX1) {
+      if (hasSel && selX2 > 0 && selX1 < w) {
+        const cx1 = Math.max(0, selX1);
+        const cx2 = Math.min(w, selX2);
         ctx.fillStyle = palette.selBg;
-        ctx.fillRect(selX1, yStart, selX2 - selX1, areaH);
+        ctx.fillRect(cx1, yStart, Math.max(1, cx2 - cx1), areaH);
       }
 
       // Subtle dB reference guide lines (-6 dB, -12 dB, -24 dB) inside L & R rows
@@ -366,32 +415,18 @@ export function AudioWaveformCanvas({
         ctx.stroke();
       };
 
-      const drawChannelBadge = (cy: number, label: "L" | "R") => {
-        if (halfH < 18 || w < 44) return;
-        const bx = 5;
-        const by = Math.round(cy - maxAmp + 1.5);
-        const bw = 14;
-        const bh = 12;
-        ctx.fillStyle = "rgba(12,18,30,0.86)";
-        ctx.fillRect(bx, by, bw, bh);
-        ctx.strokeStyle = "rgba(74,98,128,0.8)";
-        ctx.lineWidth = 0.75;
-        ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
-        ctx.fillStyle = palette.badgeText;
-        ctx.font = "bold 8px ui-monospace, monospace";
-        ctx.fillText(label, bx + 4.5, by + 8.8);
-      };
-
-      const drawPCMChannel = (data: Float32Array, cy: number, label: "L" | "R") => {
+      const drawPCMChannel = (data: Float32Array, cy: number) => {
         drawZeroAxis(cy);
         if (!pcm) return;
         const sr = pcm.sampleRate;
         const viewStartSec = Math.max(0, trimStartSec);
         const clipSpanSec = Math.max(0.05, durationSec || pcm.duration);
+        const sliceStartSec = viewStartSec + sliceStartFrac * clipSpanSec;
+        const sliceDurSec = Math.max(0.001, (sliceEndFrac - sliceStartFrac) * clipSpanSec);
 
         for (let x = 0; x < w; x++) {
-          const t0 = viewStartSec + (x / w) * clipSpanSec;
-          const t1 = viewStartSec + ((x + 1) / w) * clipSpanSec;
+          const t0 = sliceStartSec + (x / w) * sliceDurSec;
+          const t1 = sliceStartSec + ((x + 1) / w) * sliceDurSec;
           const s0 = Math.max(0, Math.floor(t0 * sr));
           const s1 = Math.min(data.length, Math.max(s0 + 1, Math.ceil(t1 * sr)));
           const stride = Math.max(1, Math.floor((s1 - s0) / 36));
@@ -429,19 +464,14 @@ export function AudioWaveformCanvas({
             if (rawMin < -0.98) ctx.fillRect(x, cy + maxAmp - 0.8, 1, 1.8);
           }
         }
-
-        drawChannelBadge(cy, label);
       };
 
-      const drawFallbackChannel = (
-        arr: number[],
-        cy: number,
-        label: "L" | "R"
-      ) => {
+      const drawFallbackChannel = (arr: number[], cy: number) => {
         drawZeroAxis(cy);
         const n = arr.length;
         for (let x = 0; x < w; x++) {
-          const t = x / Math.max(1, w - 1);
+          const localFrac = x / Math.max(1, w - 1);
+          const t = sliceStartFrac + localFrac * (sliceEndFrac - sliceStartFrac);
           const pos = t * (n - 1);
           const i0 = Math.floor(pos);
           const i1 = Math.min(n - 1, i0 + 1);
@@ -459,38 +489,26 @@ export function AudioWaveformCanvas({
             : palette.wave;
           ctx.fillRect(x, cy - amp, 1, Math.max(1.2, amp * 2));
         }
-        drawChannelBadge(cy, label);
       };
 
       if (pcm && pcm.left.length > 0) {
-        drawPCMChannel(pcm.left, cyL, "L");
-        drawPCMChannel(pcm.right, cyR, "R");
+        drawPCMChannel(pcm.left, cyL);
+        drawPCMChannel(pcm.right, cyR);
       } else {
         const fbL =
           waveform && waveform.length > 0
             ? waveform
             : [0.16, 0.34, 0.52, 0.44, 0.65, 0.48, 0.3, 0.58, 0.4, 0.25, 0.36, 0.2];
         const fbR = waveformR && waveformR.length > 0 ? waveformR : fbL;
-        drawFallbackChannel(fbL, cyL, "L");
-        drawFallbackChannel(fbR, cyR, "R");
+        drawFallbackChannel(fbL, cyL);
+        drawFallbackChannel(fbR, cyR);
       }
 
       // Crisp selection boundary edge markers
       if (hasSel && selX2 > selX1) {
         ctx.fillStyle = "#3ea6ff";
-        ctx.fillRect(selX1, yStart, 1.5, areaH);
-        ctx.fillRect(Math.max(0, selX2 - 1.5), yStart, 1.5, areaH);
-      }
-
-      // Subtle right-edge dB markers inside the audio clip frame when tall enough
-      if (areaH >= 64 && w >= 120) {
-        ctx.fillStyle = hasSel && selX2 > w - 26 ? "rgba(27,51,76,0.65)" : "rgba(148,163,184,0.42)";
-        ctx.font = "7.5px ui-monospace, monospace";
-        ctx.textAlign = "right";
-        ctx.fillText("0", w - 3, yStart + 9);
-        ctx.fillText("-12", w - 3, Math.round(cyL) - 2);
-        ctx.fillText("0", w - 3, Math.round(yStart + halfH) + 8);
-        ctx.textAlign = "left";
+        if (selX1 >= 0 && selX1 <= w) ctx.fillRect(selX1, yStart, 1.5, areaH);
+        if (selX2 >= 0 && selX2 <= w) ctx.fillRect(Math.max(0, selX2 - 1.5), yStart, 1.5, areaH);
       }
       return;
     }
@@ -572,6 +590,11 @@ export function AudioWaveformCanvas({
     waveform,
     waveformR,
     widthPx,
+    fullWidthPx,
+    renderWidthPx,
+    sliceStartPx,
+    sliceStartFrac,
+    sliceEndFrac,
     heightPx,
     volume,
     muted,
@@ -589,14 +612,74 @@ export function AudioWaveformCanvas({
     topOffsetPx,
   ]);
 
+  if (variant !== "timeline") {
+    return <canvas ref={canvasRef} className="w-full h-full block pointer-events-none" />;
+  }
+
+  const areaH = Math.max(16, heightPx - topOffsetPx);
+  const halfH = areaH / 2;
+  const showBadges = viewMode === "waveform" && halfH >= 18 && fullWidthPx >= 44;
+  const showDbLabels = viewMode === "waveform" && areaH >= 64 && fullWidthPx >= 120;
+  const badgeColor = (STEREO_TONES[tone] || STEREO_TONES.blue).badgeText;
+
   return (
-    <canvas
-      ref={canvasRef}
-      className={
-        variant === "timeline"
-          ? "absolute inset-0 w-full h-full pointer-events-none"
-          : "w-full h-full block pointer-events-none"
-      }
-    />
+    <div className="absolute inset-0 pointer-events-none overflow-hidden bg-[#080b12]">
+      <canvas
+        ref={canvasRef}
+        style={{
+          left: sliceStartPx,
+          top: 0,
+          width: renderWidthPx,
+          height: heightPx,
+        }}
+        className="absolute pointer-events-none"
+      />
+      {showBadges && (
+        <>
+          <span
+            style={{
+              left: badgeLeftPx,
+              top: Math.round(topOffsetPx + 4),
+              color: badgeColor,
+            }}
+            className="absolute z-[2] w-[14px] h-[12px] flex items-center justify-center bg-[#0c121e]/90 border border-[#4a6280]/80 font-mono text-[8px] font-bold leading-none rounded-[1px]"
+          >
+            L
+          </span>
+          <span
+            style={{
+              left: badgeLeftPx,
+              top: Math.round(topOffsetPx + halfH + 4),
+              color: badgeColor,
+            }}
+            className="absolute z-[2] w-[14px] h-[12px] flex items-center justify-center bg-[#0c121e]/90 border border-[#4a6280]/80 font-mono text-[8px] font-bold leading-none rounded-[1px]"
+          >
+            R
+          </span>
+        </>
+      )}
+      {showDbLabels && (
+        <>
+          <span
+            style={{ top: topOffsetPx + 2 }}
+            className="absolute right-1 z-[2] font-mono text-[7.5px] leading-none text-[#94a3b8]/55"
+          >
+            0
+          </span>
+          <span
+            style={{ top: Math.round(topOffsetPx + halfH * 0.5) - 9 }}
+            className="absolute right-1 z-[2] font-mono text-[7.5px] leading-none text-[#94a3b8]/55"
+          >
+            -12
+          </span>
+          <span
+            style={{ top: Math.round(topOffsetPx + halfH) + 2 }}
+            className="absolute right-1 z-[2] font-mono text-[7.5px] leading-none text-[#94a3b8]/55"
+          >
+            0
+          </span>
+        </>
+      )}
+    </div>
   );
 }

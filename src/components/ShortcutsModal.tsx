@@ -3,49 +3,53 @@ import { Keyboard, X } from "lucide-react";
 interface ShortcutsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  cutShortcutKey?: string;
 }
 
-const SHORTCUT_GROUPS: Array<{
-  title: string;
-  items: Array<{ keys: string[]; action: string }>;
-}> = [
-  {
-    title: "Playback & Shuttle",
-    items: [
-      { keys: ["Space"], action: "Play / Pause" },
-      { keys: ["J"], action: "Jump back 1s" },
-      { keys: ["K"], action: "Pause playback" },
-      { keys: ["L"], action: "Step forward 1s / Play" },
-      { keys: ["←", "→"], action: "Frame step (0.04s)" },
-      { keys: ["Shift", "←/→"], action: "Step 0.5s" },
-    ],
-  },
-  {
-    title: "Timeline Editing",
-    items: [
-      { keys: ["V"], action: "Select tool" },
-      { keys: ["C"], action: "Razor Cut tool (click to split Video + Audio)" },
-      { keys: ["S", "Ctrl+K"], action: "Split Video + Audio at playhead" },
-      { keys: ["Q"], action: "Ripple trim start to playhead" },
-      { keys: ["W"], action: "Ripple trim end to playhead" },
-      { keys: ["M"], action: "Add marker at playhead" },
-      { keys: ["-", "+"], action: "Deep zoom out / in timeline tracks" },
-      { keys: ["Ctrl", "D"], action: "Duplicate selected item" },
-      { keys: ["Delete"], action: "Delete selected item" },
-    ],
-  },
-  {
-    title: "History & Studio",
-    items: [
-      { keys: ["Ctrl", "Z"], action: "Undo" },
-      { keys: ["Ctrl", "Y"], action: "Redo (or Ctrl+Shift+Z)" },
-      { keys: ["?"], action: "Toggle shortcuts sheet" },
-    ],
-  },
-];
-
-export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
+export function ShortcutsModal({ isOpen, onClose, cutShortcutKey = "x" }: ShortcutsModalProps) {
   if (!isOpen) return null;
+
+  const cutKeyLabel = cutShortcutKey.toUpperCase();
+  const shortcutGroups: Array<{
+    title: string;
+    items: Array<{ keys: string[]; action: string }>;
+  }> = [
+    {
+      title: "Playback & Shuttle",
+      items: [
+        { keys: ["Space"], action: "Play / Pause" },
+        { keys: ["J"], action: "Jump back 1s" },
+        { keys: ["K"], action: "Pause playback" },
+        { keys: ["L"], action: "Step forward 1s / Play" },
+        { keys: ["←", "→"], action: "Frame step (0.04s)" },
+        { keys: ["Shift", "←/→"], action: "Step 0.5s" },
+      ],
+    },
+    {
+      title: "Timeline Editing",
+      items: [
+        { keys: ["V"], action: "Select tool" },
+        { keys: [cutKeyLabel], action: "Cut / Razor tool (customizable in toolbar)" },
+        { keys: ["S", "Ctrl+K"], action: "Split Video + Audio at playhead" },
+        { keys: ["Q"], action: "Trim start to playhead" },
+        { keys: ["W"], action: "Trim end to playhead" },
+        { keys: ["Ctrl", "C"], action: "Copy selected video / audio / layer" },
+        { keys: ["Ctrl", "V"], action: "Paste at playhead" },
+        { keys: ["Ctrl", "D"], action: "Duplicate selected item" },
+        { keys: ["Delete"], action: "Delete clip (leaves gap) or close selected gap" },
+        { keys: ["M"], action: "Add marker at playhead" },
+        { keys: ["-", "+"], action: "Deep zoom out / in timeline tracks" },
+      ],
+    },
+    {
+      title: "History & Studio",
+      items: [
+        { keys: ["Ctrl", "Z"], action: "Undo" },
+        { keys: ["Ctrl", "Y"], action: "Redo (or Ctrl+Shift+Z)" },
+        { keys: ["?"], action: "Toggle shortcuts sheet" },
+      ],
+    },
+  ];
 
   return (
     <div
@@ -70,7 +74,7 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
         </div>
 
         <div className="p-5 space-y-5 max-h-[75vh] overflow-y-auto">
-          {SHORTCUT_GROUPS.map((group) => (
+          {shortcutGroups.map((group) => (
             <div key={group.title} className="space-y-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[#7e8599]">
                 {group.title}

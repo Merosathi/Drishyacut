@@ -51,6 +51,7 @@ import { LOCATION_TEMPLATES } from "../data/locationTemplates";
 import {
   computeCameraState,
   latLngToWorldPx,
+  preloadSceneAssets,
   renderLocationScene,
   unprojectScreenToLatLng,
   worldPxToLatLng,
@@ -1386,20 +1387,31 @@ export function LocationStudioModal({
     e.target.value = "";
   };
 
-  // Export PNG at exact chosen resolution preset
-  const handleExportPng = () => {
+  // Export PNG at exact chosen resolution preset — scaled logically from previewDims for 100% WYSIWYG match
+  const handleExportPng = async () => {
     setExportMenuOpen(false);
+    const logicalW = previewDims.width;
+    const logicalH = previewDims.height;
+    const frozenScene = sceneRef.current;
+
+    await preloadSceneAssets(frozenScene, logicalW, logicalH, undefined, 6000);
+
     const canvas = document.createElement("canvas");
     canvas.width = activeSize.width;
     canvas.height = activeSize.height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     try {
-      renderLocationScene(ctx, scene, activeSize.width, activeSize.height, progress);
+      const sx = activeSize.width / logicalW;
+      const sy = activeSize.height / logicalH;
+      ctx.setTransform(sx, 0, 0, sy, 0, 0);
+      renderLocationScene(ctx, frozenScene, logicalW, logicalH, progress);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+
       const url = canvas.toDataURL("image/png");
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${(scene.text.placeName || "location-map").replace(/[^a-z0-9-_]+/gi, "_")}_${activeSize.width}x${activeSize.height}.png`;
+      a.download = `${(frozenScene.text.placeName || "location-map").replace(/[^a-z0-9-_]+/gi, "_")}_${activeSize.width}x${activeSize.height}.png`;
       a.click();
       flashStatus(`Downloaded PNG (${activeSize.width}×${activeSize.height})`);
     } catch {
@@ -1407,130 +1419,237 @@ export function LocationStudioModal({
     }
   };
 
-  // Render animated WebM video WITH mixed soft Web Audio arrival chimes!
+  // Render animated video matching live preview PIXEL-FOR-PIXEL with ALL tiles/flags preloaded,
+  // smooth rAF + requestFrame() pacing, and continuous Opus audio clock for zero muxer corruption!
   // destination = "download" saves file straight to PC, "timeline" imports into DrishyaCut!
   const handleRenderClip = async (destination: "download" | "timeline") => {
     if (rendering) return;
     setExportMenuOpen(false);
     setIsPlaying(false);
     setRendering(true);
-    setRenderPct(4);
-    setRenderActionLabel(destination === "download" ? `Downloading ${activeSize.ratio}` : "Adding to Timeline");
+    setRenderPct(2);
 
+    const frozenScene = sceneRef.current;
+    const logicalW = previewDims.width;
+    const logicalH = previewDims.height;
+    const outW = activeSize.width;
+    const outH = activeSize.height;
+    const sx = outW / logicalW;
+    const sy = outH / logicalH;
+
+    // Attach canvas temporarily off-screen in DOM so Chromium never throttles or drops frames
     const exportCanvas = document.createElement("canvas");
-    exportCanvas.width = activeSize.width;
-    exportCanvas.height = activeSize.height;
-    const ctx = exportCanvas.getContext("2d");
+    exportCanvas.width = outW;
+    exportCanvas.height = outH;
+    exportCanvas.style.position = "fixed";
+    exportCanvas.style.left = "-99999px";
+    exportCanvas.style.top = "0";
+    exportCanvas.style.pointerEvents = "none";
+    document.body.appendChild(exportCanvas);
+
+    const ctx = exportCanvas.getContext("2d", { alpha: false });
     if (!ctx) {
+      exportCanvas.remove();
       setRendering(false);
       flashStatus("Could not initialize video canvas");
       return;
     }
 
-    // Warm tiles before recording starts
-    renderLocationScene(ctx, scene, activeSize.width, activeSize.height, 0);
-    await new Promise((r) => setTimeout(r, 260));
-
     let recordAudioCtx: AudioContext | null = null;
-    try {
-      const fps = 30;
-      const videoStream = exportCanvas.captureStream(fps);
-      const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
+    let keepAliveOsc: OscillatorNode | null = null;
+    let mediaStream: MediaStream | null = null;
 
-      const sCfg = sceneRef.current.sound ?? { enabled: true, style: "bell" as ChimeStyle, volume: 0.6 };
+    try {
+      // Step 1: Preload EVERY map tile, flag image, custom map & photo across p = 0..1
+      setRenderActionLabel("Loading map");
+      await preloadSceneAssets(
+        frozenScene,
+        logicalW,
+        logicalH,
+        (frac) => {
+          setRenderPct(Math.max(2, Math.round(frac * 20)));
+        },
+        9000
+      );
+
+      // Draw crisp initial frame (p = 0) using exact preview logical coordinate system scaled up to outW × outH
+      const drawFrame = (pVal: number) => {
+        ctx.setTransform(sx, 0, 0, sy, 0, 0);
+        renderLocationScene(ctx, frozenScene, logicalW, logicalH, pVal);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+      };
+
+      drawFrame(0);
+      await new Promise((r) => requestAnimationFrame(() => r(undefined)));
+
+      // Verify canvas isn't CORS-tainted before starting recorder
+      try {
+        exportCanvas.toDataURL("image/png", 0.1);
+      } catch {
+        throw new Error("TAINTED_CANVAS");
+      }
+
+      const fps = 30;
+      const frameIntervalMs = 1000 / fps;
+      // Prefer manual captureStream(0) + requestFrame() for rock-solid exact frame pacing
+      const rawVideoStream = exportCanvas.captureStream(0);
+      const videoTrack = rawVideoStream.getVideoTracks()[0] as MediaStreamTrack & {
+        requestFrame?: () => void;
+      };
+      const hasManualFrame = typeof videoTrack?.requestFrame === "function";
+      const videoStream = hasManualFrame ? rawVideoStream : exportCanvas.captureStream(fps);
+      const activeVideoTrack = videoStream.getVideoTracks()[0] as MediaStreamTrack & {
+        requestFrame?: () => void;
+      };
+
+      const combinedTracks: MediaStreamTrack[] = [activeVideoTrack];
+
+      const sCfg = frozenScene.sound ?? { enabled: true, style: "bell" as ChimeStyle, volume: 0.6 };
       const shouldRecordSound = sCfg.enabled && sCfg.style !== "off" && sCfg.volume > 0.01;
       let audioDest: MediaStreamAudioDestinationNode | null = null;
 
       if (shouldRecordSound) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (AudioCtx) {
           recordAudioCtx = new AudioCtx();
           if (recordAudioCtx.state === "suspended") await recordAudioCtx.resume().catch(() => {});
           audioDest = recordAudioCtx.createMediaStreamDestination();
+
+          // Continuous ultra-silent oscillator keeps Chromium's Opus/WebM audio clock ticking from t=0!
+          // Without this, silence before the first chime stalls or corrupts muxed WebM timestamps.
+          keepAliveOsc = recordAudioCtx.createOscillator();
+          const silentGain = recordAudioCtx.createGain();
+          silentGain.gain.value = 0.00005;
+          keepAliveOsc.frequency.value = 440;
+          keepAliveOsc.connect(silentGain);
+          silentGain.connect(audioDest);
+          keepAliveOsc.start();
+
           combinedTracks.push(...audioDest.stream.getAudioTracks());
         }
       }
 
-      const combinedStream = new MediaStream(combinedTracks);
+      mediaStream = new MediaStream(combinedTracks);
+
+      // Prefer widely compatible codecs in order (VP8 is rock-solid in Chrome, VLC, CapCut & timeline)
       const preferredTypes = [
-        "video/webm;codecs=vp9,opus",
         "video/webm;codecs=vp8,opus",
-        "video/webm;codecs=vp9",
+        "video/webm;codecs=vp9,opus",
         "video/webm;codecs=vp8",
+        "video/webm;codecs=vp9",
         "video/webm",
       ];
       const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || "video/webm";
+      const outputMime = mimeType.split(";")[0] || "video/webm";
 
-      const isFhd = activeSize.width * activeSize.height >= 1920 * 1000;
-      const recorder = new MediaRecorder(combinedStream, {
+      const isFhd = outW * outH >= 1920 * 1000;
+      const recorder = new MediaRecorder(mediaStream, {
         mimeType,
-        videoBitsPerSecond: isFhd ? 8_500_000 : 5_500_000,
+        videoBitsPerSecond: isFhd ? 10_000_000 : 6_500_000,
+        audioBitsPerSecond: shouldRecordSound ? 128_000 : undefined,
       });
 
       const chunks: Blob[] = [];
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) chunks.push(ev.data);
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
 
       const donePromise = new Promise<Blob>((resolve, reject) => {
-        recorder.onstop = () => resolve(new Blob(chunks, { type: "video/webm" }));
+        recorder.onstop = () => resolve(new Blob(chunks, { type: outputMime }));
         recorder.onerror = () => reject(new Error("Recorder failed"));
       });
 
-      const durationMs = Math.max(2000, sceneRef.current.durationSec * 1000);
-      const arrivalFracs = computeStopArrivalFractions(sceneRef.current);
+      setRenderActionLabel(
+        destination === "download" ? `Exporting ${activeSize.ratio}` : "Adding to Timeline"
+      );
+
+      const durationMs = Math.max(2000, frozenScene.durationSec * 1000);
+      const tailMs = shouldRecordSound ? 600 : 350;
+      const totalMs = durationMs + tailMs;
+      const arrivalFracs = computeStopArrivalFractions(frozenScene);
       const fired = new Set<number>();
 
-      recorder.start();
+      // Flush chunks every 100ms so no tail frames are dropped
+      recorder.start(100);
+
+      // Push initial p = 0 frame cleanly
+      drawFrame(0);
+      if (hasManualFrame) activeVideoTrack.requestFrame?.();
+
       const startTime = performance.now();
+      let lastFramePush = startTime;
 
       await new Promise<void>((resolve) => {
-        const step = () => {
-          const elapsed = performance.now() - startTime;
-          const p = Math.min(1, elapsed / durationMs);
-          renderLocationScene(ctx, sceneRef.current, activeSize.width, activeSize.height, p);
-
-          if (shouldRecordSound && recordAudioCtx && audioDest) {
-            arrivalFracs.forEach((f, idx) => {
-              if (p >= f && !fired.has(idx)) {
-                fired.add(idx);
-                playArrivalChime(recordAudioCtx!, audioDest!, sCfg.style, sCfg.volume, idx);
-              }
-            });
+        const tick = (now: number) => {
+          const elapsed = now - startTime;
+          if (elapsed >= totalMs) {
+            // Final crisp frame before closing recorder
+            drawFrame(1);
+            if (hasManualFrame) activeVideoTrack.requestFrame?.();
+            setRenderPct(100);
+            setTimeout(resolve, 120);
+            return;
           }
 
-          setRenderPct(Math.round(p * 100));
-          if (p < 1) {
-            setTimeout(step, Math.round(1000 / fps));
-          } else {
-            // Brief tail so final chime finishes naturally
-            setTimeout(resolve, shouldRecordSound ? 550 : 100);
+          if (now - lastFramePush >= frameIntervalMs - 2) {
+            lastFramePush = now;
+            const p = Math.min(1, elapsed / durationMs);
+            drawFrame(p);
+            if (hasManualFrame) activeVideoTrack.requestFrame?.();
+
+            if (shouldRecordSound && recordAudioCtx && audioDest) {
+              arrivalFracs.forEach((f, idx) => {
+                if (p >= f && !fired.has(idx)) {
+                  fired.add(idx);
+                  playArrivalChime(recordAudioCtx!, audioDest!, sCfg.style, sCfg.volume, idx);
+                }
+              });
+            }
+
+            setRenderPct(Math.min(99, 20 + Math.round(p * 79)));
           }
+
+          requestAnimationFrame(tick);
         };
-        step();
+        requestAnimationFrame(tick);
       });
 
+      // Request final pending data chunk cleanly before stop
+      try {
+        recorder.requestData();
+      } catch {
+        // Ignore if unsupported
+      }
       recorder.stop();
       const blob = await donePromise;
-      const safeTitle = scene.text.placeName
-        ? `${scene.text.placeName} - ${activeTemplate.name}`
+
+      if (!blob || blob.size < 1024) {
+        throw new Error("EMPTY_OUTPUT");
+      }
+
+      const safeTitle = frozenScene.text.placeName
+        ? `${frozenScene.text.placeName} - ${activeTemplate.name}`
         : activeTemplate.name;
-      const filename = `${safeTitle.replace(/[^a-z0-9-_]+/gi, "_")}_${activeSize.width}x${activeSize.height}.webm`;
+      const filename = `${safeTitle.replace(/[^a-z0-9-_]+/gi, "_")}_${outW}x${outH}.webm`;
 
       if (destination === "download") {
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
         a.download = filename;
+        document.body.appendChild(a);
         a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 4000);
-        flashStatus(`Downloaded ${activeSize.width}×${activeSize.height} video!`);
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 6000);
+        flashStatus(`Downloaded exact ${outW}×${outH} video!`);
       } else {
         await onImportToTimeline({
           blob,
           filename,
-          mimeType: "video/webm",
-          durationSec: scene.durationSec,
+          mimeType: outputMime,
+          durationSec: frozenScene.durationSec,
           title: safeTitle,
         });
         onClose();
@@ -1542,9 +1661,28 @@ export function LocationStudioModal({
       console.error("Location studio render error:", err);
       setRendering(false);
       setRenderPct(0);
-      flashStatus("Export blocked by remote tiles. Try importing a custom map image or Dark mode.");
+      const isTainted = err instanceof Error && err.message === "TAINTED_CANVAS";
+      flashStatus(
+        isTainted
+          ? "Remote map tiles blocked video export. Try Dark mode or import a custom map image."
+          : "Video export failed. Please try again or choose HD 720p."
+      );
     } finally {
+      try {
+        keepAliveOsc?.stop();
+        keepAliveOsc?.disconnect();
+      } catch {
+        // Ignore
+      }
+      mediaStream?.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
       recordAudioCtx?.close().catch(() => {});
+      exportCanvas.remove();
     }
   };
 
