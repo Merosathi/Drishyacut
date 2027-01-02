@@ -158,12 +158,12 @@ export function AudioWaveformCanvas({
     if (variant !== "timeline" || viewMode !== "waveform" || !audioUrl) return;
     const cached = getCachedStereoPCM(audioUrl);
     if (cached) {
-      setPcm(cached);
+      setPcm((prev) => (prev === cached ? prev : cached));
       return;
     }
     let alive = true;
     loadStereoPCMForUrl(audioUrl).then((data) => {
-      if (alive && data) setPcm(data);
+      if (alive && data) setPcm((prev) => (prev === data ? prev : data));
     });
     return () => {
       alive = false;
@@ -175,12 +175,12 @@ export function AudioWaveformCanvas({
     if (viewMode !== "spectral" || !audioUrl) return;
     const cached = getCachedSpectral(audioUrl);
     if (cached) {
-      setSpectral(cached);
+      setSpectral((prev) => (prev === cached ? prev : cached));
       return;
     }
     let alive = true;
     loadSpectralForUrl(audioUrl).then((data) => {
-      if (alive && data) setSpectral(data);
+      if (alive && data) setSpectral((prev) => (prev === data ? prev : data));
     });
     return () => {
       alive = false;
@@ -188,20 +188,22 @@ export function AudioWaveformCanvas({
   }, [viewMode, audioUrl]);
 
   // Compute visible horizontal slice of the clip inside the timeline scroll viewport (with overscan)
-  const fullWidthPx = Math.max(24, Math.round(widthPx));
-  const useVirtualized =
-    variant === "timeline" &&
-    typeof viewportLeftPx === "number" &&
-    typeof viewportWidthPx === "number" &&
-    viewportWidthPx > 0;
+  const safeWidthPx = Number.isFinite(widthPx) ? widthPx : 24;
+  const safeClipLeftPx = Number.isFinite(clipLeftPx) ? clipLeftPx : 0;
+  const safeViewportLeft =
+    typeof viewportLeftPx === "number" && Number.isFinite(viewportLeftPx) ? viewportLeftPx : 0;
+  const safeViewportWidth =
+    typeof viewportWidthPx === "number" && Number.isFinite(viewportWidthPx) ? viewportWidthPx : 0;
+  const fullWidthPx = Math.max(24, Math.round(safeWidthPx));
+  const useVirtualized = variant === "timeline" && safeViewportWidth > 0;
   const overscan = 240;
   const sliceStartPx = useVirtualized
-    ? Math.max(0, Math.min(fullWidthPx - 1, Math.floor(viewportLeftPx - clipLeftPx - overscan)))
+    ? Math.max(0, Math.min(fullWidthPx - 1, Math.floor(safeViewportLeft - safeClipLeftPx - overscan)))
     : 0;
   const sliceEndPx = useVirtualized
     ? Math.max(
         sliceStartPx + 1,
-        Math.min(fullWidthPx, Math.ceil(viewportLeftPx - clipLeftPx + viewportWidthPx + overscan))
+        Math.min(fullWidthPx, Math.ceil(safeViewportLeft - safeClipLeftPx + safeViewportWidth + overscan))
       )
     : Math.min(fullWidthPx, 4096);
   const renderWidthPx = Math.max(1, Math.min(2800, sliceEndPx - sliceStartPx));
@@ -214,7 +216,7 @@ export function AudioWaveformCanvas({
   // Sticky badge X inside clip so [L]/[R] badges stay visible & unstretched
   const badgeLeftPx =
     variant === "timeline" && useVirtualized
-      ? Math.max(5, Math.min(fullWidthPx - 22, Math.round(viewportLeftPx - clipLeftPx + 5)))
+      ? Math.max(5, Math.min(fullWidthPx - 22, Math.round(safeViewportLeft - safeClipLeftPx + 5)))
       : 5;
 
   useEffect(() => {

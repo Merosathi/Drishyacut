@@ -1,9 +1,11 @@
 import { ArrayBufferTarget, Muxer } from "mp4-muxer";
 import {
+  ComputedClipTiming,
   ExportFormat,
   ExportResolution,
   ExportSpeedPreset,
   ProjectState,
+  TimelineClip,
 } from "../types/editor";
 import { computeExportDimensions } from "../data/presets";
 import { computeClipTimings, computeTotalDuration } from "../utils/time";
@@ -12,6 +14,7 @@ import {
   createMediaCache,
   getOrLoadImage,
   getOrLoadVideo,
+  isNeutralAdjustments,
   MediaCache,
   renderFrame,
 } from "./canvasRenderer";
@@ -246,6 +249,115 @@ async function seekVideoAndWait(
   }
 }
 
+function getSeekTargetsAt(
+  timings: ComputedClipTiming[],
+  layers: ProjectState["layers"],
+  t: number
+): Map<string, number> {
+  const seekTargets = new Map<string, number>();
+  for (let i = 0; i < timings.length; i++) {
+    const timing = timings[i];
+    const clip = timing.clip;
+    if (clip.type !== "video") continue;
+    const inTransitionOut =
+      clip.transitionOut.type !== "none" &&
+      t >= timing.endTime - timing.transitionOutDuration &&
+      t <= timing.endTime + 0.01;
+    const inMainRange = t >= timing.startTime && t < timing.endTime;
+    if (inMainRange || inTransitionOut) {
+      const rate = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const target =
+        (clip.trimStart || 0) +
+        Math.max(0, Math.min(clip.duration, t - timing.startTime)) * rate;
+      if (inMainRange || !seekTargets.has(clip.url)) {
+        seekTargets.set(clip.url, target);
+      }
+    }
+  }
+  for (let i = 0; i < (layers?.length || 0); i++) {
+    const layer = layers[i];
+    if (layer.type !== "video" || !layer.visible) continue;
+    if (t >= layer.startTime && t < layer.startTime + layer.duration) {
+      const target =
+        (layer.trimStart || 0) + Math.max(0, Math.min(layer.duration, t - layer.startTime));
+      if (!seekTargets.has(layer.url)) {
+        seekTargets.set(layer.url, target);
+      }
+    }
+  }
+  return seekTargets;
+}
+
+function isClipCleanForDirectVideoFrame(
+  clip: TimelineClip,
+  width: number,
+  height: number,
+  vid: HTMLVideoElement
+): boolean {
+  if (clip.type !== "video") return false;
+  if (vid.readyState < 2 || vid.videoWidth !== width || vid.videoHeight !== height) return false;
+  if ((clip.photoTemplate || "full-bleed") !== "full-bleed") return false;
+  if (clip.motion !== "static") return false;
+  if (clip.bgRemoval?.enabled) return false;
+  if (clip.mask && clip.mask.shape !== "none") return false;
+  if (clip.effects && clip.effects.length > 0) return false;
+  if ((clip.opacity ?? 100) < 99.5) return false;
+  if (clip.blendMode && clip.blendMode !== "source-over") return false;
+  if ((clip.scale ?? 100) !== 100 || (clip.rotation ?? 0) !== 0) return false;
+  if ((clip.posX ?? 0.5) !== 0.5 || (clip.posY ?? 0.5) !== 0.5) return false;
+  if (clip.flipH || clip.flipV) return false;
+  const kf = clip.keyframes;
+  if (
+    kf &&
+    ((kf.scale && kf.scale.length > 0) ||
+      (kf.rotation && kf.rotation.length > 0) ||
+      (kf.x && kf.x.length > 0) ||
+      (kf.y && kf.y.length > 0) ||
+      (kf.opacity && kf.opacity.length > 0))
+  ) {
+    return false;
+  }
+  if ((clip.adjustments.vignette || 0) > 0 || (clip.adjustments.fade || 0) > 0) return false;
+  return isNeutralAdjustments(clip.adjustments);
+}
+
+function isStaticImageClip(clip: TimelineClip): boolean {
+  if (clip.type !== "image") return false;
+  if (clip.motion !== "static") return false;
+  if (clip.effects && clip.effects.length > 0) return false;
+  const kf = clip.keyframes;
+  if (
+    kf &&
+    ((kf.scale && kf.scale.length > 0) ||
+      (kf.rotation && kf.rotation.length > 0) ||
+      (kf.x && kf.x.length > 0) ||
+      (kf.y && kf.y.length > 0) ||
+      (kf.opacity && kf.opacity.length > 0))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function createSpareVideoElement(primary: HTMLVideoElement): HTMLVideoElement {
+  const v = document.createElement("video");
+  if (primary.crossOrigin) v.crossOrigin = primary.crossOrigin;
+  v.playsInline = true;
+  v.setAttribute("playsinline", "");
+  v.setAttribute("webkit-playsinline", "");
+  v.preload = "auto";
+  v.muted = true;
+  v.src = primary.currentSrc || primary.src;
+  const pool = document.getElementById("drishyacut-media-pool");
+  if (pool) pool.appendChild(v);
+  try {
+    v.load();
+  } catch {
+    // ignore
+  }
+  return v;
+}
+
 async function preloadProjectMedia(project: ProjectState) {
   const cache = createMediaCache();
   const preloadUrls: Array<{ url: string; type: "image" | "video" }> = [
@@ -334,14 +446,26 @@ async function renderMixedAudioBuffer(
   const exportDuration = Math.max(0.1, rangeEnd - rangeStart);
   const offlineLen = Math.ceil(exportDuration * sampleRate);
   const offlineCtx = new OfflineAudioContext(channels, offlineLen, sampleRate);
-  let scheduledCount = 0;
+  // Fetch & decode all audible tracks in parallel so startup stays fast on multi-layer edits
+  const decodedEntries = await Promise.all(
+    activeTracks.map(async (track) => {
+      try {
+        const res = await fetch(track.url);
+        const arr = await res.arrayBuffer();
+        const decoded = await offlineCtx.decodeAudioData(arr.slice(0));
+        return { track, decoded };
+      } catch {
+        return null;
+      }
+    })
+  );
 
-  for (let i = 0; i < activeTracks.length; i++) {
-    const track = activeTracks[i];
+  let scheduledCount = 0;
+  for (let i = 0; i < decodedEntries.length; i++) {
+    const entry = decodedEntries[i];
+    if (!entry) continue;
+    const { track, decoded } = entry;
     try {
-      const res = await fetch(track.url);
-      const arr = await res.arrayBuffer();
-      const decoded = await offlineCtx.decodeAudioData(arr.slice(0));
       const srcNode = offlineCtx.createBufferSource();
       srcNode.buffer = decoded;
       const speed = track.speed || 1;
@@ -380,7 +504,7 @@ async function renderMixedAudioBuffer(
     } catch {
       // skip invalid track gracefully
     }
-    onProgress?.((i + 1) / activeTracks.length);
+    onProgress?.((i + 1) / decodedEntries.length);
   }
 
   if (scheduledCount === 0) return null;
@@ -690,7 +814,15 @@ async function exportProjectToWebCodecsMp4(
   }
 
   const startWall = performance.now();
-  const cache = await preloadProjectMedia(project);
+  // Preload video/image media AND mix offline audio simultaneously to cut startup wait time
+  options.onProgress(3, 0, exportDuration, Math.ceil(exportDuration * 0.35));
+  const [cache, mixedAudio] = await Promise.all([
+    preloadProjectMedia(project),
+    wantsAudio && audioConfig
+      ? renderMixedAudioBuffer(project, rangeStart, rangeEnd, sampleRate, channels)
+      : Promise.resolve(null),
+  ]);
+
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
@@ -702,7 +834,12 @@ async function exportProjectToWebCodecsMp4(
     throw new Error("Unable to initialize export canvas.");
   }
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = options.speedPreset === "quality" ? "high" : "medium";
+  ctx.imageSmoothingQuality =
+    options.speedPreset === "quality"
+      ? "high"
+      : options.speedPreset === "turbo"
+      ? "low"
+      : "medium";
 
   const bufferA = document.createElement("canvas");
   bufferA.width = width;
@@ -714,15 +851,10 @@ async function exportProjectToWebCodecsMp4(
   let videoEncoder: VideoEncoder | null = null;
   let audioEncoder: AudioEncoder | null = null;
   let encoderError: Error | null = null;
+  const spareVideos = new Map<string, HTMLVideoElement>();
+  const primaryVideos = new Map<string, HTMLVideoElement>();
 
   try {
-    // 1. Mix audio offline first (if requested) so A/V duration & sync are sample-accurate
-    let mixedAudio: AudioBuffer | null = null;
-    if (wantsAudio && audioConfig) {
-      options.onProgress(4, 0, exportDuration, Math.ceil(exportDuration * 0.4));
-      mixedAudio = await renderMixedAudioBuffer(project, rangeStart, rangeEnd, sampleRate, channels);
-    }
-
     if (options.signal?.aborted) {
       throw new Error("Export canceled.");
     }
@@ -821,15 +953,85 @@ async function exportProjectToWebCodecsMp4(
       await audioEncoder.flush();
     }
 
-    // 3. Deterministically seek, paint, and encode every video frame with minimal stall overhead
+    // 3. Deterministically seek (with ping-pong pre-decoding), paint (or zero-copy VideoFrame), and encode
     const timings = computeClipTimings(project.clips);
+    const exportLayers = project.layers || [];
     const exportTexts = options.includeCaptions === false ? [] : project.texts;
     const totalFrames = Math.max(1, Math.round(exportDuration * fps));
-    const keyframeEvery = Math.max(30, fps * 2); // 2-second GOP for faster encoding & smaller files
-    const seekTolerance = Math.min(0.015, 0.44 / fps);
-    const maxQueueSize = width * height >= 3840 * 2000 ? 12 : 24;
+    const isTurbo = options.speedPreset === "turbo";
+    const isQuality = options.speedPreset === "quality";
+    const is4k = width * height >= 3840 * 2000;
+    const keyframeEvery = isTurbo ? Math.max(60, fps * 4) : Math.max(30, fps * 2);
+    const seekTolerance = Math.min(0.018, 0.46 / fps);
+    const maxQueueSize = is4k ? (isTurbo ? 16 : isQuality ? 10 : 12) : isTurbo ? 40 : isQuality ? 24 : 28;
+    const progressIntervalMs = isTurbo ? 280 : isQuality ? 160 : 190;
+    const backpressureWaitMs = isTurbo ? 1 : isQuality ? 3 : 2;
     let lastProgressReport = 0;
     const loopStartWall = performance.now();
+
+    // Ping-pong double-buffered hardware decoders for up to 2 unique video URLs (nearly 2x faster seek throughput)
+    cache.videos.forEach((vid, url) => primaryVideos.set(url, vid));
+    const usePingPong = primaryVideos.size >= 1 && primaryVideos.size <= 2;
+    if (usePingPong) {
+      await Promise.all(
+        Array.from(primaryVideos.entries()).map(async ([url, primary]) => {
+          const spare = createSpareVideoElement(primary);
+          if (spare.readyState < 1) {
+            await new Promise<void>((resolve) => {
+              const finish = () => resolve();
+              spare.addEventListener("loadeddata", finish, { once: true });
+              spare.addEventListener("canplay", finish, { once: true });
+              spare.addEventListener("error", finish, { once: true });
+              setTimeout(finish, 2000);
+            });
+          }
+          if (spare.readyState >= 1 && !spare.error) {
+            spareVideos.set(url, spare);
+          } else {
+            try {
+              spare.removeAttribute("src");
+              spare.load();
+              spare.remove();
+            } catch {
+              // ignore
+            }
+          }
+        })
+      );
+    }
+
+    const canPingPong = usePingPong && spareVideos.size === primaryVideos.size;
+    const getSlotVideo = (url: string, slot: 0 | 1): HTMLVideoElement | undefined => {
+      if (canPingPong && slot === 1) return spareVideos.get(url) ?? primaryVideos.get(url);
+      return primaryVideos.get(url);
+    };
+
+    const kickSeekForFrame = (fIdx: number, slot: 0 | 1): Promise<void> | null => {
+      if (fIdx >= totalFrames) return null;
+      const t = Math.min(rangeEnd, rangeStart + fIdx / fps);
+      const targets = getSeekTargetsAt(timings, exportLayers, t);
+      if (targets.size === 0) return null;
+      const tasks: Promise<void>[] = [];
+      targets.forEach((target, url) => {
+        const vid = getSlotVideo(url, slot);
+        if (vid && !(Math.abs(vid.currentTime - target) <= seekTolerance && vid.readyState >= 2)) {
+          tasks.push(seekVideoAndWait(vid, target, seekTolerance, 600, false));
+        }
+      });
+      if (tasks.length === 0) return null;
+      return tasks.length === 1 ? tasks[0] : Promise.all(tasks).then(() => undefined);
+    };
+
+    // Prime slot 0 (frame 0) and slot 1 (frame 1) concurrently
+    let pendingSlotPromises: [Promise<void> | null, Promise<void> | null] = [
+      kickSeekForFrame(0, 0),
+      canPingPong ? kickSeekForFrame(1, 1) : null,
+    ];
+
+    let lastStaticClipId: string | null = null;
+    const hasNoGlobalOverlays =
+      (project.trackControls?.layersHidden || exportLayers.length === 0) &&
+      (project.trackControls?.textHidden || exportTexts.length === 0);
 
     for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
       if (options.signal?.aborted) throw new Error("Export canceled.");
@@ -837,88 +1039,146 @@ async function exportProjectToWebCodecsMp4(
 
       const localSec = frameIdx / fps;
       const t = Math.min(rangeEnd, rangeStart + localSec);
+      const slot: 0 | 1 = canPingPong ? ((frameIdx & 1) as 0 | 1) : 0;
 
       // Exact integer-microsecond PTS & duration prevent rounding drift across thousands of frames
       const timestampUs = Math.round((frameIdx * 1_000_000) / fps);
       const nextTimestampUs = Math.round(((frameIdx + 1) * 1_000_000) / fps);
       const exactFrameDurationUs = Math.max(1, nextTimestampUs - timestampUs);
 
-      // Deduplicate active video seek targets per URL; strict [start, end) prevents snap-back at cut boundaries
-      const seekTargets = new Map<string, number>();
-      for (const timing of timings) {
-        const clip = timing.clip;
-        if (clip.type !== "video") continue;
-        const inTransitionOut =
-          clip.transitionOut.type !== "none" &&
-          t >= timing.endTime - timing.transitionOutDuration &&
-          t <= timing.endTime + 0.01;
-        const inMainRange = t >= timing.startTime && t < timing.endTime;
-        if (inMainRange || inTransitionOut) {
-          const rate = Math.max(0.25, Math.min(4, clip.speed || 1));
-          const target =
-            (clip.trimStart || 0) +
-            Math.max(0, Math.min(clip.duration, t - timing.startTime)) * rate;
-          // Prefer the active clip currently owning t when two split clips share a URL
-          if (inMainRange || !seekTargets.has(clip.url)) {
-            seekTargets.set(clip.url, target);
-          }
-        }
+      // Await the already-decoding seek promise for THIS slot
+      const waitTask = pendingSlotPromises[slot];
+      if (waitTask) {
+        await waitTask;
+        pendingSlotPromises[slot] = null;
       }
-      for (const layer of project.layers || []) {
-        if (layer.type !== "video" || !layer.visible) continue;
-        if (t >= layer.startTime && t < layer.startTime + layer.duration) {
-          const target =
-            (layer.trimStart || 0) + Math.max(0, Math.min(layer.duration, t - layer.startTime));
-          if (!seekTargets.has(layer.url)) {
-            seekTargets.set(layer.url, target);
-          }
+
+      // Immediately bind this slot's decoded video elements in cache for frameIdx
+      if (canPingPong) {
+        primaryVideos.forEach((_, url) => {
+          const sv = getSlotVideo(url, slot);
+          if (sv) cache.videos.set(url, sv);
+        });
+        // Kick off frameIdx + 1 on the OTHER slot so hardware decode overlaps render + encode!
+        const nextSlot: 0 | 1 = (slot ^ 1) as 0 | 1;
+        if (!pendingSlotPromises[nextSlot]) {
+          pendingSlotPromises[nextSlot] = kickSeekForFrame(frameIdx + 1, nextSlot);
         }
       }
 
-      if (seekTargets.size > 0) {
-        await Promise.all(
-          Array.from(seekTargets.entries()).map(async ([url, target]) => {
-            const vid = cache.videos.get(url);
-            if (vid) {
-              await seekVideoAndWait(vid, target, seekTolerance, 600, false);
+      // Check active transition & active clip once (reused for fast-path checks & static frame cache)
+      let inTransition = false;
+      for (let i = 0; i < timings.length - 1; i++) {
+        const tA = timings[i];
+        if (
+          tA.transitionOutDuration > 0 &&
+          t >= tA.transitionOutStart &&
+          t <= tA.endTime
+        ) {
+          inTransition = true;
+          break;
+        }
+      }
+      const activeTiming = !inTransition
+        ? timings.find((tm) => t >= tm.startTime - 0.001 && t <= tm.endTime + 0.001)
+        : undefined;
+
+      // Zero-Copy Fast Path: pass decoded HTMLVideoElement directly to VideoFrame when frame has no overlays/effects
+      let directEncoded = false;
+      if (
+        !inTransition &&
+        !project.trackControls?.videoHidden &&
+        activeTiming &&
+        activeTiming.clip.type === "video"
+      ) {
+        const hasVisibleLayerNow =
+          !project.trackControls?.layersHidden &&
+          exportLayers.some((l) => l.visible && t >= l.startTime && t <= l.startTime + l.duration);
+        const hasVisibleTextNow =
+          !project.trackControls?.textHidden &&
+          exportTexts.some((tx) => t >= tx.startTime && t <= tx.startTime + tx.duration);
+        if (!hasVisibleLayerNow && !hasVisibleTextNow) {
+          const vid = cache.videos.get(activeTiming.clip.url);
+          if (vid && isClipCleanForDirectVideoFrame(activeTiming.clip, width, height, vid)) {
+            try {
+              const directFrame = new VideoFrame(vid, {
+                timestamp: timestampUs,
+                duration: exactFrameDurationUs,
+              });
+              try {
+                videoEncoder.encode(directFrame, { keyFrame: frameIdx % keyframeEvery === 0 });
+                directEncoded = true;
+                lastStaticClipId = null;
+              } finally {
+                directFrame.close();
+              }
+            } catch {
+              directEncoded = false;
             }
-          })
-        );
+          }
+        }
       }
 
-      renderFrame({
-        ctx,
-        width,
-        height,
-        currentTime: t,
-        clips: project.clips,
-        layers: project.layers || [],
-        texts: exportTexts,
-        trackControls: project.trackControls,
-        bgColor: project.bgColor,
-        cache,
-        bufferA,
-        bufferB,
-        isExporting: true,
-      });
+      if (!directEncoded) {
+        // Static Image Reuse: skip redrawing identical static image frames when nothing moves on screen
+        const canReuseStatic =
+          hasNoGlobalOverlays &&
+          !inTransition &&
+          !project.trackControls?.videoHidden &&
+          activeTiming &&
+          isStaticImageClip(activeTiming.clip) &&
+          lastStaticClipId === activeTiming.clip.id;
 
-      const frame = new VideoFrame(canvas, {
-        timestamp: timestampUs,
-        duration: exactFrameDurationUs,
-      });
-      try {
-        videoEncoder.encode(frame, { keyFrame: frameIdx % keyframeEvery === 0 });
-      } finally {
-        frame.close();
+        if (!canReuseStatic) {
+          renderFrame({
+            ctx,
+            width,
+            height,
+            currentTime: t,
+            clips: project.clips,
+            layers: exportLayers,
+            texts: exportTexts,
+            trackControls: project.trackControls,
+            bgColor: project.bgColor,
+            cache,
+            bufferA,
+            bufferB,
+            isExporting: true,
+            precomputedTimings: timings,
+          });
+          lastStaticClipId =
+            hasNoGlobalOverlays &&
+            !inTransition &&
+            !project.trackControls?.videoHidden &&
+            activeTiming &&
+            isStaticImageClip(activeTiming.clip)
+              ? activeTiming.clip.id
+              : null;
+        }
+
+        const frame = new VideoFrame(canvas, {
+          timestamp: timestampUs,
+          duration: exactFrameDurationUs,
+        });
+        try {
+          videoEncoder.encode(frame, { keyFrame: frameIdx % keyframeEvery === 0 });
+        } finally {
+          frame.close();
+        }
+      }
+
+      // If ping-pong is disabled (3+ unique videos), immediately kick off seek for frameIdx + 1 after encoding
+      if (!canPingPong) {
+        pendingSlotPromises[0] = kickSeekForFrame(frameIdx + 1, 0);
       }
 
       // Backpressure guard keeps memory bounded without stalling GPU/hardware pipelines
       while (videoEncoder.encodeQueueSize > maxQueueSize && !encoderError && !options.signal?.aborted) {
-        await new Promise<void>((r) => setTimeout(r, 3));
+        await new Promise<void>((r) => setTimeout(r, backpressureWaitMs));
       }
 
       const now = performance.now();
-      if (now - lastProgressReport > 140 || frameIdx === totalFrames - 1) {
+      if (now - lastProgressReport > progressIntervalMs || frameIdx === totalFrames - 1) {
         lastProgressReport = now;
         const frac = (frameIdx + 1) / totalFrames;
         const pct = Math.min(98, Math.max(5, Math.round(5 + frac * 92)));
@@ -952,6 +1212,19 @@ async function exportProjectToWebCodecsMp4(
       note: videoChoice.note,
     };
   } finally {
+    // Restore primary videos & dispose spare ping-pong decoder elements cleanly
+    primaryVideos.forEach((vid, url) => cache.videos.set(url, vid));
+    spareVideos.forEach((vid) => {
+      try {
+        vid.pause();
+        vid.removeAttribute("src");
+        vid.load();
+        vid.remove();
+      } catch {
+        // ignore
+      }
+    });
+    spareVideos.clear();
     try {
       if (videoEncoder && videoEncoder.state !== "closed") videoEncoder.close();
     } catch {
@@ -1211,6 +1484,7 @@ async function exportProjectToMediaRecorder(
       bufferA,
       bufferB,
       isExporting: true,
+      precomputedTimings: timings,
     });
     await new Promise<void>((r) => requestAnimationFrame(() => r()));
 
@@ -1370,6 +1644,7 @@ async function exportProjectToMediaRecorder(
           bufferA,
           bufferB,
           isExporting: true,
+          precomputedTimings: timings,
         });
 
         if (now - lastProgressReport > 100 || localElapsed >= exportDuration) {

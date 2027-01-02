@@ -351,15 +351,29 @@ export function TimelinePanel({
     const el = scrollRef.current;
     if (!el) return;
     let raf = 0;
+    let lastWidth = Math.round(el.clientWidth || 1200);
+    const commitViewport = () => {
+      const nextLeft = Math.round(el.scrollLeft);
+      const nextWidth = Math.round(el.clientWidth || 1200);
+      lastWidth = nextWidth;
+      setViewport((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth }
+      );
+    };
     const syncViewport = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        setViewport({ left: el.scrollLeft, width: el.clientWidth || 1200 });
-      });
+      raf = requestAnimationFrame(commitViewport);
     };
-    syncViewport();
+    commitViewport();
     el.addEventListener("scroll", syncViewport, { passive: true });
-    const ro = new ResizeObserver(syncViewport);
+    const ro = new ResizeObserver(() => {
+      const nextWidth = Math.round(el.clientWidth || 1200);
+      if (Math.abs(nextWidth - lastWidth) >= 1) {
+        syncViewport();
+      }
+    });
     ro.observe(el);
     return () => {
       cancelAnimationFrame(raf);
@@ -397,7 +411,13 @@ export function TimelinePanel({
     const playheadX = currentTime * zoom;
     const halfView = el.clientWidth / 2;
     el.scrollLeft = Math.max(0, playheadX - halfView);
-    setViewport({ left: el.scrollLeft, width: el.clientWidth || 1200 });
+    const nextLeft = Math.round(el.scrollLeft);
+    const nextWidth = Math.round(el.clientWidth || 1200);
+    setViewport((prev) =>
+      prev.left === nextLeft && prev.width === nextWidth
+        ? prev
+        : { left: nextLeft, width: nextWidth }
+    );
   }, [zoom, currentTime]);
 
   const rulerStep = useMemo(() => {

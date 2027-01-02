@@ -94,12 +94,20 @@ const PRESET_OPTIONS = [
     speed: "balanced" as ExportSpeedPreset,
   },
   {
+    id: "yt-1080p-turbo",
+    label: "Fast 1080p Full HD (Turbo H.264 MP4)",
+    format: "h264" as ExportFormat,
+    resolution: "1080p" as ExportResolution,
+    fps: 30 as 24 | 25 | 30 | 60,
+    speed: "turbo" as ExportSpeedPreset,
+  },
+  {
     id: "yt-1080p",
     label: "YouTube 1080p Full HD",
     format: "h264" as ExportFormat,
     resolution: "1080p" as ExportResolution,
     fps: 30 as 24 | 25 | 30 | 60,
-    speed: "quality" as ExportSpeedPreset,
+    speed: "balanced" as ExportSpeedPreset,
   },
   {
     id: "yt-4k",
@@ -107,7 +115,7 @@ const PRESET_OPTIONS = [
     format: "h264" as ExportFormat,
     resolution: "4k" as ExportResolution,
     fps: 30 as 24 | 25 | 30 | 60,
-    speed: "quality" as ExportSpeedPreset,
+    speed: "balanced" as ExportSpeedPreset,
   },
   {
     id: "qhd-2k",
